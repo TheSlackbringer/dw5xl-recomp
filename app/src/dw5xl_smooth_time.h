@@ -204,6 +204,84 @@ namespace dw5xl::smooth
         std::vector<int> m_wait;         // per level: the wait its next failure gets
     };
 
+    // Amendment v3.14 (approved 2026-11-15): how many in-between pictures a game frame gets is decided for every
+    // frame from what the last pictures cost, straight for the display's rate. It replaces the rate choice of
+    // v3.5 and v3.8 (levels climbed one by one; a level that did not fit waited 20 seconds to five minutes).
+    //  - Not known yet what a picture costs: as many as the display's rate asks for (no climb).
+    //  - Known: as many as the pictures' device draws in nine tenths of a game frame, by the highest cost a picture
+    //    had lately (the next frame's pictures need the device after one frame), and no more than can each be
+    //    handed to the window before its instant, by the longest time that took lately.
+    //  - Trouble in the frame before (the game lost its reserve, or a picture was cut off): one fewer than that
+    //    frame started, at once: a limit.
+    //  - The limit goes up by one when the last kEvidence frames at it had no trouble and, in the tightest of
+    //    them, room on the device for another picture at the highest cost. If that raise makes trouble, the next
+    //    one asks for twice the room (and so on): a count that does not fit is not tried over and over.
+    //  - What trouble taught is forgotten when a picture's cost has changed by a tenth (another scene).
+    //  - While none fits there are no pictures to measure. Then one picture is started every kEvidence-th frame,
+    //    unless the game was held up in the frame before; the next frames decide from what it measured.
+    // Nothing here counts time: every step is taken on measurements of frames.
+    // The number is turned into the time line's terms: on a display that follows the window, that many in-between
+    // pictures a game frame beside the game's own picture, not faster than the display's top rate; on a
+    // fixed-rate display the smallest step between refreshes whose largest batch of a frame is that many (none
+    // when even the largest step that still shows the game's rate needs more).
+    class FrameBudget
+    {
+      public:
+        static constexpr double kShare = 0.9;   // of a game frame: the pictures' device has that long
+        static constexpr double kDecay = 0.98;  // the highest values lately: each frame they come down by this
+        static constexpr double kChanged = 0.9; // another scene: a picture's cost below this share, or above 1 / it
+        static constexpr int kEvidence = 10;    // frames a raise is decided from; a measuring picture every so many
+        static constexpr double kMostRoom = 64.0; // the room asked for doubles up to this many pictures' cost
+
+        // The display and the game; `most`: the caller's own limit of pictures a frame.
+        void configure(bool follows, double displayPeriod, double fieldPeriod, int most);
+        // A picture's cost on its device as measured since the last frame (ms; the mean of the pictures done).
+        void cost(double ms);
+        // How long after a frame's end its first picture could be handed to the window, and how much later each
+        // further one (ms; `eachMs` below zero: the frame had one picture). One call per frame with pictures.
+        void ready(double firstMs, double eachMs);
+        // The frame before.
+        struct Before
+        {
+            int started = 0;     // pictures it started
+            bool heldUp = false; // the game finished its next frame with less than its reserve, or missed its field
+            bool cutOff = false; // a picture was cut off: still being drawn when the next frame's needed the device
+            double room = 0.0;   // how long before the next frame's end its last picture left the device (ms)
+        };
+        // Decides this frame: the pictures the device may draw for it. `untilLine`: from now (the frame's end) to
+        // the start of the frame's stretch on the time line (ms).
+        int frame(const Before &before, double untilLine);
+
+        int pictures() const { return m_pictures; }    // the last decision
+        bool measuring() const { return m_measuring; } // ... was a single measuring picture
+        int limit() const { return m_limit; }          // from trouble: at most so many (-1: none)
+        bool on() const { return m_pictures > 0; }
+        int step() const { return m_step; } // fixed rate: a new picture every step-th refresh
+        int perFrame() const { return m_follows ? m_pictures : 0; } // following display: in-between pictures a frame
+        int mostPictures() const; // what the display's rate asks of the device at most
+        double highCost() const { return m_high; }
+        double highReady() const { return m_readyFirst; }
+
+      private:
+        int byDisplay() const;
+        int largestStep() const;
+        int batch(int step) const;
+        bool inTime(int pictures, int step, double untilLine) const;
+        bool m_configured = false, m_follows = false;
+        double m_displayPeriod = 0.0, m_fieldPeriod = 0.0;
+        int m_most = 1;
+        double m_mean = 0.0, m_high = 0.0; // a picture's cost: smoothed, and the highest lately
+        double m_readyFirst = -1.0, m_readyEach = 0.0; // the longest lately (below zero: not known)
+        int m_limit = -1;
+        double m_meanAtLimit = 0.0;
+        double m_factor = 1.0;             // the room a raise asks for, in pictures' cost
+        bool m_raised = false;             // the limit was raised and has not held kEvidence frames yet
+        std::deque<double> m_rooms;        // the frames at the limit without trouble: their room, newest last
+        int m_sinceMeasure = 0;
+        int m_pictures = 0, m_step = 1;
+        bool m_measuring = false;
+    };
+
     // Amendment v3.7 (P2.6a): a break in the game's own clock between two frames. The PS2 field clock shows it: a
     // field's number and its start no longer move together. Field `beforeField` began at `beforeStart`, field `field`
     // at `start` (ms), a field is `fieldMs` long. True when the time between them differs from the fields between
