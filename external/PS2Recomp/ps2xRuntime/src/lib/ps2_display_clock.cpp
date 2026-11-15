@@ -375,6 +375,28 @@ namespace ps2x::display_clock
         g_latestMs = 0.0;
     }
 
+    // Issue 049, amendment v3.14 (see the header).
+    namespace
+    {
+        double g_liveLagMs = 0.0;
+        bool g_haveLiveLag = false;
+    }
+
+    void noteLiveLag(double ms)
+    {
+        if (!(ms >= 0.0) || ms > 100.0)
+            return; // not a present of a field's own picture at its time (a pause, a load)
+        std::lock_guard<std::mutex> lock(g_mutex);
+        g_liveLagMs = g_haveLiveLag ? g_liveLagMs + (ms - g_liveLagMs) * 0.05 : ms;
+        g_haveLiveLag = true;
+    }
+
+    double liveLagMs()
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        return g_liveLagMs;
+    }
+
     void report(const Outcome &outcome)
     {
         std::lock_guard<std::mutex> lock(g_mutex);

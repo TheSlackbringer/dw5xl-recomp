@@ -162,7 +162,17 @@ namespace ps2x::display_clock
         double queuedMs = 0.0; // when the picture was built and handed to the device
         double headStartMs = 0.0; // the head start in force when its instant was set
         bool isVoid = false;  // the time line moved on before it was shown
+        // Issue 049, amendment v3.14: the game moment the picture shows: its newer frame's instant, less the share
+        // of the frame's length it lies before it. The window shows moments in order: the game's own picture of
+        // a frame stands for that frame's instant, and a picture of a moment at or before the one on screen is
+        // not shown any more.
+        double momentMs = 0.0;
     };
+    // Issue 049, amendment v3.14: how long after the field after its own began the window presents a field's own
+    // picture (smoothed; the picture of the frame sent at a field's start is shown from the next field's start). The time line of the in-between pictures takes it as its head start on a display that follows
+    // the window, so that they lie evenly between the game's own pictures as these are really shown.
+    void noteLiveLag(double ms);
+    double liveLagMs();
     void announce(uint64_t tag, const Timed &timed);
     bool take(uint64_t tag, Timed &out);
     // Announced pictures for an instant at or after `atMs` are void (the time line moved on to a newer frame).

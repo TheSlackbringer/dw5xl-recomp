@@ -141,29 +141,47 @@ int main()
 
     // A display that follows the window.
     {
+        // Amendment v3.14: the count is of in-between pictures; the game's own picture between them is the window's.
         TimeLine line;
         line.setHeadStart(5.0);
-        line.setPerFrame(2);
+        line.setPerFrame(1);
         Display display;
         display.follows = true;
         display.period = 1000.0 / 240.0;
         const Run run = play(line, display, 50, oneField);
-        bool cadence = run.pictures.size() == 98u;
+        bool cadence = run.pictures.size() == 49u;
         for (size_t i = 1; i < run.pictures.size(); ++i)
-            cadence = cadence && std::fabs(run.pictures[i].at - run.pictures[i - 1].at - 10.0) < 1e-6;
+            cadence = cadence && std::fabs(run.pictures[i].at - run.pictures[i - 1].at - 20.0) < 1e-6;
         size_t own = 0;
+        bool halfWay = true;
         for (const Picture &p : run.pictures)
+        {
             own += p.own ? 1u : 0u;
+            halfWay = halfWay && std::fabs(p.t - 0.5) < 1e-9;
+        }
         const Line m = measure(run);
-        check(cadence && own == 49u && run.pictures.front().refresh == -1 && std::fabs(m.delayLow - 25.0) < 1e-6 &&
+        check(cadence && own == 0u && halfWay && run.pictures.front().refresh == -1 && std::fabs(m.delayLow - 25.0) < 1e-6 &&
                   std::fabs(m.delayHigh - 25.0) < 1e-6,
-              "a following display, 2 per frame: pictures 10 ms apart, every second one the game's own drawing");
+              "a following display, one in-between picture a frame: half way between two of the game's own, 20 ms apart, none of them the game's own drawing");
+
+        TimeLine three;
+        three.setPerFrame(3);
+        const Run quarter = play(three, display, 20, oneField);
+        bool quarters = quarter.pictures.size() == 57u;
+        for (size_t i = 0; i < quarter.pictures.size(); ++i)
+            quarters = quarters && std::fabs(quarter.pictures[i].t - 0.25 * static_cast<double>(i % 3u + 1u)) < 1e-9;
+        check(quarters, "a following display, three in-between pictures a frame: at a quarter, a half and three quarters");
 
         TimeLine capped;
         capped.setPerFrame(3);
-        display.period = 8.0; // a top rate of 125 Hz: three pictures in 20 ms do not fit
+        display.period = 8.0; // a top rate of 125 Hz: with the game's own picture two fit a frame, so one in-between
         const Run slow = play(capped, display, 20, oneField);
-        check(slow.pictures.size() == 38u, "a following display is not asked for more pictures than its top rate shows");
+        check(slow.pictures.size() == 19u, "a following display is not asked for more pictures than its top rate shows");
+
+        TimeLine none;
+        none.setPerFrame(0);
+        display.period = 1000.0 / 240.0;
+        check(play(none, display, 20, oneField).pictures.empty(), "a following display with no in-between pictures asked for: none");
     }
 
     // The game misses one field (frame 10 comes after two fields).

@@ -542,17 +542,18 @@ namespace dw5xl::smooth
             }
             else
             {
-                // An even cadence of our own; not faster than the display's top rate.
+                // An even cadence of our own between two of the game's own pictures, which the window shows itself
+                // (amendment v3.14): `count` in-between pictures make count + 1 pictures a game frame; not faster
+                // than the display's top rate.
                 int count = m_perFrame;
-                while (count > 1 && display.period > 0.0 && span / static_cast<double>(count) < display.period - kEps)
+                while (count > 0 && display.period > 0.0 && span / static_cast<double>(count + 1) < display.period - kEps)
                     --count;
                 for (int i = 1; i <= count; ++i)
                 {
                     Picture p;
-                    p.t = i == count ? 1.0 : static_cast<double>(i) / static_cast<double>(count);
-                    p.at = i == count ? end : start + span * p.t;
+                    p.t = static_cast<double>(i) / static_cast<double>(count + 1);
+                    p.at = start + span * p.t;
                     p.frame = number;
-                    p.own = i == count;
                     out.push_back(p);
                 }
                 m_haveRefresh = false;

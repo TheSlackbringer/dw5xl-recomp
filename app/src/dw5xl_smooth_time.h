@@ -8,8 +8,8 @@
 //  - The screen shows game time a fixed stretch behind: one game frame (blending needs the newer frame) plus the
 //    head start (the time this PC needs from a list's arrival until its first picture can be on screen).
 //  - Fixed-rate display: one picture per refresh, or per `step`-th refresh, each made for that refresh's instant.
-//  - A display that follows the window: `perFrame` evenly spaced pictures per game frame; the last of them is
-//    exactly the newer frame (t = 1), which is the game's own drawing.
+//  - A display that follows the window: `perFrame` in-between pictures per game frame, evenly between two of the
+//    game's own pictures (amendment v3.14: the window shows the game's own pictures itself).
 //  - A single missed field: nothing is made for it (the last picture stays). Frames steadily longer than one
 //    field: the pictures are spread over the length the last frames had. A frame that comes sooner than the line
 //    expected: the line moves on to it (pictures still queued for later instants are void).
@@ -58,9 +58,11 @@ namespace dw5xl::smooth
                 m_haveHead = false;
         }
         double headStart() const { return m_headStart; }
-        // Fixed rate: a new picture every `step`-th refresh. Follows: `count` pictures per game frame.
+        // Fixed rate: a new picture every `step`-th refresh. Follows: `count` in-between pictures per game frame,
+        // evenly between two of the game's own pictures, which the window shows itself (amendment v3.14; until
+        // then the count included the game's own drawing as the last of them, at t = 1).
         void setStep(int step) { m_step = step < 1 ? 1 : step; }
-        void setPerFrame(int count) { m_perFrame = count < 1 ? 1 : count; }
+        void setPerFrame(int count) { m_perFrame = count < 0 ? 0 : count; }
         int step() const { return m_step; }
         int perFrame() const { return m_perFrame; }
 

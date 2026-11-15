@@ -622,6 +622,9 @@ namespace ps2x_dev
         uint32_t lastFrame = 0u;
         bool haveFrame = false;
         double lastShownAtMs = 0.0; // the instant of the last timed picture that was shown
+        // Issue 049, amendment v3.14: the game moment of the picture on screen (display_clock::Timed::momentMs; the
+        // game's own picture of a frame: that frame's instant). Pictures are shown in the order of their moments.
+        double lastMomentMs = -1e300;
         double lastHandMs = 0.0;    // what the window last needed from taking a picture to handing it over
         uint64_t shownForStats = 0u, hiddenForStats = 0u; // for [present:stats]: pictures shown / new field pictures not shown
 
@@ -705,6 +708,7 @@ namespace ps2x_dev
             ++stats.shown;
             ++shownForStats;
             lastShownAtMs = info.atMs;
+            lastMomentMs = std::max(lastMomentMs, info.momentMs);
             lastHandMs = handMs;
             {
                 ps2x::display_clock::Outcome outcome;
@@ -4358,9 +4362,11 @@ void PS2Runtime::run()
             {
                 shownLoads = loads;
                 lastShownField = ps2x::presentation::kNoField;
+                ps2x_dev::s_inBetween.lastMomentMs = -1e300; // v3.14: the loaded game's moments are new as well
             }
             EeScheduler::PresentationField paced{};
             bool inBetween = false; // this turn presents an in-between picture (the queue's front)
+            double liveFieldStartMs = 0.0; // v3.14: this turn shows a field's own picture: when the field after it began
             bool wokeEarly = false;
             double turnStartMs = 0.0;
             auto timedWake = SmoothClock::time_point::max();
@@ -4484,6 +4490,10 @@ void PS2Runtime::run()
                 while (!queue.timed.empty() &&
                        (displayGrid.follows ? queue.timed.size() >= 2u && now >= queue.timed[1].info.atMs
                                             : now >= queue.timed.front().info.atMs))
+                    queue.dropFront(ps2x_dev::InBetweenQueue::Dropped::Late);
+                // Amendment v3.14: one order of game moments on screen. A picture of a moment at or before the one on
+                // screen is not shown any more (the game's own picture of its frame was shown meanwhile).
+                while (!queue.timed.empty() && queue.timed.front().info.momentMs <= queue.lastMomentMs + 0.01)
                     queue.dropFront(ps2x_dev::InBetweenQueue::Dropped::Late);
                 if (!queue.timed.empty())
                 {
@@ -4622,13 +4632,40 @@ void PS2Runtime::run()
                         ps2x_dev::s_inBetween.dump(s_windowFrameField, shown.have ? shown.field : std::numeric_limits<uint64_t>::max());
                     ps2x_dev::s_inBetween.retire(s_windowFrameField);
                 }
-                if (timedOwn && paced.fresh && ps2x_dev::s_inBetween.lastShownAtMs >= dc::nowMs() - fieldPeriodMs)
+                liveFieldStartMs = 0.0;
+                if (timedOwn && paced.fresh)
                 {
-                    // Timed pictures cover the present (one was shown for an instant less than a field ago): the
-                    // field's own picture was taken (and saved if a test asked) but is not shown. When they stop, or
-                    // miss their instants, the window shows fields again.
-                    ps2x_dev::s_inBetween.hiddenForStats += s_windowFrameNewPicture ? 1u : 0u;
-                    continue;
+                    // Amendment v3.14: the game's own pictures are always shown. A field's own picture stands for the
+                    // instant of the frame it shows: the start of the field it is named by (the game sends a frame's
+                    // list at that field's start; the window is told of the picture when the field after it begins:
+                    // measured 2026-11-15, field 3808's picture came 21.2 ms after the instant of the frame sent in
+                    // field 3808). It is shown when that moment is later than the one on screen: no timed picture
+                    // covered it. Otherwise, while timed pictures cover the present (one was shown for an instant
+                    // less than a field ago), it was taken (and saved if a test asked) but is not shown.
+                    auto &queue = ps2x_dev::s_inBetween;
+                    std::chrono::steady_clock::time_point lastStart{};
+                    uint64_t lastField = 0u;
+                    std::chrono::nanoseconds lastPeriod{};
+                    double moment = dc::nowMs() - fieldPeriodMs, dueMs = 0.0; // dueMs: when the field after it began
+                    if (m_eeScheduler->lastFieldStart(lastStart, lastField, lastPeriod) && lastPeriod.count() > 0)
+                    {
+                        const double periodMs = static_cast<double>(lastPeriod.count()) * 1e-6;
+                        moment = dc::toMs(lastStart) - (static_cast<double>(lastField) - static_cast<double>(paced.field)) * periodMs;
+                        dueMs = moment + periodMs;
+                    }
+                    if (shown.newPicture && moment > queue.lastMomentMs + 0.01)
+                    {
+                        queue.lastMomentMs = moment;
+                        liveFieldStartMs = dueMs;
+                        if (dc::logTimeline() && queue.lastShownAtMs >= dc::nowMs() - 5.0 * fieldPeriodMs)
+                            std::fprintf(stderr, "[smooth:own] field=%llu moment=%.3f at=%.3f\n",
+                                         static_cast<unsigned long long>(paced.field), moment, dc::nowMs());
+                    }
+                    else if (queue.lastShownAtMs >= dc::nowMs() - fieldPeriodMs)
+                    {
+                        queue.hiddenForStats += s_windowFrameNewPicture ? 1u : 0u;
+                        continue;
+                    }
                 }
             }
             if (shown.have)
@@ -4690,6 +4727,10 @@ void PS2Runtime::run()
                 handedMs = dc::nowMs();
             }
             window.present(shown, look);
+            // Amendment v3.14: how long after the field after its own began a field's own picture is presented, for the time
+            // line of the in-between pictures.
+            if (liveFieldStartMs > 0.0 && shown.presented)
+                dc::noteLiveLag(dc::nowMs() - liveFieldStartMs);
             // Issue 049, amendment v3.13: a wait for the graphics driver that ran into its limit in this turn. The
             // window has gone on by itself; here it is written down, with what is needed to find out why.
             noAnswers.clear();
