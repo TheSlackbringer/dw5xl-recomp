@@ -1,5 +1,6 @@
 #include "runtime/gs/gs_frontend.h"
 #include "runtime/gs/gs_cpu_backend.h"
+#include "runtime/gs/gs_aa_choice.h"
 #include "ps2_log.h"
 #include "runtime/ps2_memory.h"
 #include "gs_trace.h"
@@ -2417,4 +2418,20 @@ uint32_t GS::getAASamples() const
 {
     std::lock_guard<std::mutex> lock(m_backendLifetimeMutex);
     return m_backend ? m_backend->GetAASamples() : 1u;
+}
+
+// Issue 068: the renderer's limit of samples a pixel on this graphics card (4 without a renderer: no anti-aliasing).
+uint32_t GS::getAASampleLimit() const
+{
+    std::lock_guard<std::mutex> lock(m_backendLifetimeMutex);
+    return m_backend ? m_backend->GetAASampleLimit() : 4u;
+}
+
+// Issue 068: the most anti-aliasing that has an effect at the render scale as it is now (1: none has).
+uint32_t GS::getMaxAASamples() const
+{
+    std::lock_guard<std::mutex> lock(m_backendLifetimeMutex);
+    if (!m_backend)
+        return 1u;
+    return ps2x::gs::aa::most(ps2x::gs::aa::samplesNeeded(m_backend->GetResolutionScale()), m_backend->GetAASampleLimit());
 }

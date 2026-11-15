@@ -213,6 +213,10 @@ public:
     std::shared_ptr<GSVulkanPresenterLink> presenterLink();
     void setAASamples(uint32_t samples);
     uint32_t getAASamples() const;
+    // Issue 068 (runtime/gs/gs_aa_choice.h): the renderer's limit of samples a pixel on this graphics card, and
+    // the most anti-aliasing that has an effect at the render scale as it is now (1: none has).
+    uint32_t getAASampleLimit() const;
+    uint32_t getMaxAASamples() const;
     void SetResolutionScale(uint32_t scale) { setResolutionScale(scale); }
     uint32_t GetResolutionScale() const { return getResolutionScale(); }
 

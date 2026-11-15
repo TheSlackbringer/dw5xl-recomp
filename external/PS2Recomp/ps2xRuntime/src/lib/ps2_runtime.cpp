@@ -6,6 +6,7 @@
 #include "runtime/host_input.h"
 #include "ps2_runtime_macros.h"
 #include "runtime/gs/gs_frontend.h"
+#include "runtime/gs/gs_aa_choice.h"
 #include "runtime/gs/gs_present_stats.h"
 #include "gs/gs_trace.h"
 #include "runtime/ee_scheduler.h"
@@ -1347,8 +1348,11 @@ static void applySavedOutputSettings(GS &gs)
     {
         if (const uint32_t iniSamples = loadAASamplesFromIni())
         {
-            s_aaChoice = iniSamples;
-            gs.setAASamples(iniSamples);
+            // Issue 068: a choice counts as far as this graphics card can draw it at any render scale (a file of
+            // before may hold 8 or 16, which never drew another picture than 4).
+            namespace aa = ps2x::gs::aa;
+            s_aaChoice = aa::counted(iniSamples, aa::most(aa::samplesNeeded(1u), gs.getAASampleLimit()));
+            gs.setAASamples(s_aaChoice);
         }
     }
     // Always state the effective output so test logs show which scale a run used.
@@ -4085,9 +4089,15 @@ void PS2Runtime::run()
         }
         if (ps2x::host::devices().keyPressed(ps2x::hotkeys::key(ps2x::hotkeys::Action::AntiAliasing)))
         {
-            s_aaChoice = s_aaChoice >= 16u ? 1u : s_aaChoice * 2u;
-            m_gs.setAASamples(s_aaChoice);
-            saveIniValue("aa_samples", s_aaChoice);
+            // Issue 068: through the values that have an effect at this render scale, then off again, as the
+            // ANTI-ALIASING row of PC SETTINGS; where none has an effect the choice stays as it is.
+            const uint32_t next = ps2x::gs::aa::next(s_aaChoice, m_gs.getMaxAASamples());
+            if (next != s_aaChoice)
+            {
+                s_aaChoice = next;
+                m_gs.setAASamples(s_aaChoice);
+                saveIniValue("aa_samples", s_aaChoice);
+            }
         }
         // Issue 027 v3: F5 saves the game to the quick slot; F9 loads it, keeping the running game in before-load.state
         // first; Shift+F9 goes back to that. The scheduler carries them out at its next quiet point, in the states

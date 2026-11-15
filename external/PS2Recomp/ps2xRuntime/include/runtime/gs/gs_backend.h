@@ -114,6 +114,10 @@ public:
     // Anti-aliasing samples per output pixel, independent of the output scale.
     virtual void SetAASamples(uint32_t samples) { (void)samples; }
     virtual uint32_t GetAASamples() const { return 1; }
+    // Issue 068: the most samples a pixel this renderer draws with on this graphics card (16, 8 or 4). Anti-aliasing
+    // is what that leaves over the samples a picture of the render scale needs (runtime/gs/gs_aa_choice.h); 4 leaves
+    // nothing: a renderer without anti-aliasing.
+    virtual uint32_t GetAASampleLimit() const { return 4; }
     void setResolutionScale(uint32_t scale) { SetResolutionScale(scale); }
     uint32_t getResolutionScale() const { return GetResolutionScale(); }
 };

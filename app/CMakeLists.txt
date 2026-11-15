@@ -680,6 +680,11 @@ if(DW5XL_BUILD_TESTS)
     target_include_directories(dw5xl_one_window_test PRIVATE "${PS2RECOMP_DIR}/ps2xRuntime/include")
     target_compile_definitions(dw5xl_one_window_test PRIVATE DW5XL_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/..")
     add_test(NAME one_window COMMAND dw5xl_one_window_test)
+    # DW5XL-TEST issue 068: the ANTI-ALIASING row of PC SETTINGS and the F3 key offer only the choices that have an
+    # effect at the render scale on the graphics card, and show the one that is drawn (the rule alone).
+    add_executable(dw5xl_aa_choice_test tests/aa_choice_test.cpp)
+    target_include_directories(dw5xl_aa_choice_test PRIVATE "${PS2RECOMP_DIR}/ps2xRuntime/include")
+    add_test(NAME aa_choice COMMAND dw5xl_aa_choice_test)
     set_tests_properties(gs_picture_reads PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
     set_tests_properties(gs_window_support PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
     set_tests_properties(gs_second_memory PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 180)

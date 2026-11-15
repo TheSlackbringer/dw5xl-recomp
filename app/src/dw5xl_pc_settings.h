@@ -26,6 +26,11 @@ struct Snapshot {
     int row = 0;                                       // on the page: a choice in the menu, an index into kPages otherwise
     Values values;
     uint64_t version = 0;
+    // Issue 068: the ANTI-ALIASING row offers only the values that have an effect at the render scale on this
+    // graphics card (OFF and the steps above it; 1: only OFF), and `values.antiAliasing` is the one that is drawn
+    // (syncAntiAliasingRow). `touched`: the rows whose value the player changed since the last apply (bit = Row).
+    int antiAliasingValues = 5;
+    uint32_t touched = 0;
 };
 enum class Input { Up, Down, Left, Right, Default, Enter, Leave };
 void setOpen(bool open);                // game thread: the Options menu's screen opens / closes
@@ -34,6 +39,10 @@ bool input(Input in);                   // true when the row or a value changed 
 Snapshot snapshot();
 void setValues(const Values &values);   // window thread: the current settings when the screen opens
 void clearChanged();                    // window thread: after applying and saving
+// Window thread, every frame the screen is shown (issue 068): the ANTI-ALIASING row as the renderer has it now: how
+// many values have an effect and which one is drawn. The row follows it (the render scale may have changed), unless
+// a change of the player's is still waiting to be applied.
+void syncAntiAliasingRow(int values, int drawn);
 // Window thread, every frame (the overlay's check): the doors and the in-play input; true while the screen is shown.
 // allowOpen is false while another host window (the disc prompt) is up.
 bool frame(bool allowOpen);

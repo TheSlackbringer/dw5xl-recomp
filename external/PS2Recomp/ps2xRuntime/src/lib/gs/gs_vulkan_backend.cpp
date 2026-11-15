@@ -8,6 +8,7 @@
 #include "runtime/ps2_hold_trace.h"
 #include "runtime/state_archive.h"
 #include "runtime/gs/gs_shader_store.h"
+#include "runtime/gs/gs_aa_choice.h"
 #include "gs_interface.hpp"
 #include "context.hpp"
 #include "thread_id.hpp"
@@ -425,7 +426,9 @@ struct GSVulkanBackend::Impl
     }
     // 2x output reads a 2x2 sample grid, 4x output a 4x4 grid. 1x reads the 2x2 grid too: interlaced frame-mode
     // fields come out at native width and full height (issue 009 v4, paraLLEl-GS patch 0004).
-    static uint32_t minSamplesFor(uint32_t scale) { return scale == 4u ? 16u : 4u; }
+    // (The numbers live in runtime/gs/gs_aa_choice.h, issue 068: the settings page works out from them which
+    // anti-aliasing choices have an effect.)
+    static uint32_t minSamplesFor(uint32_t scale) { return ps2x::gs::aa::samplesNeeded(scale); }
     uint32_t supportedScale(uint32_t scale) const
     {
         if (scale == 4u && maxAASamples() >= 16u) return 4u;
@@ -1123,6 +1126,13 @@ uint32_t GSVulkanBackend::GetAASamples() const
     // Effective AA per output pixel (samples beyond what the output scale needs).
     return std::max(1u, m_impl->aaSamples.load(std::memory_order_relaxed) /
                             Impl::minSamplesFor(m_impl->currentScale.load(std::memory_order_relaxed)));
+}
+
+// Issue 068: the graphics card's limit of samples a pixel (what the device can do: it does not change while the
+// renderer lives).
+uint32_t GSVulkanBackend::GetAASampleLimit() const
+{
+    return m_impl->maxAASamples();
 }
 
 // DW5XL (issue 027): save states. paraLLEl-GS keeps its own copy of VRAM and its register state; both go through

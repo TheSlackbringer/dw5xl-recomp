@@ -23,6 +23,7 @@
 #include "runtime/host_devices.h"
 #include "runtime/host_window.h"
 #include "runtime/ps2_settings.h"
+#include "runtime/gs/gs_aa_choice.h"
 #include "ps2x/iop/spu2_sound.h"
 
 #include <algorithm>
@@ -622,18 +623,23 @@ bool input(Input in)
     int *value[kRows] = {&s.values.vsync, &s.values.resolution, &s.values.antiAliasing, &s.values.display, &s.values.showFps, &s.values.aspect, &s.values.fov, &s.values.sharpen, nullptr};
     const int rows = s.page == PageMenu ? kMenuChoices : kPageRows;
     int *current = s.page == PageMenu ? nullptr : value[kPages[s.page - 1][s.row]];
-    const int count = s.page == PageMenu ? 0 : kValueCount[kPages[s.page - 1][s.row]];
+    const Row onRow = s.page == PageMenu ? RowDefault : kPages[s.page - 1][s.row];
+    // Issue 068: the ANTI-ALIASING row has only the values that have an effect (the window thread keeps the number).
+    const int count = s.page == PageMenu ? 0 : onRow == RowAntiAliasing ? std::min(s.antiAliasingValues, kValueCount[onRow]) : kValueCount[onRow];
     switch (in) {
     case Input::Up: s.row = (s.row + rows - 1) % rows; break;
     case Input::Down: s.row = (s.row + 1) % rows; break;
-    case Input::Left: if (current && *current > 0) --*current, s.changed = true; break;
-    case Input::Right: if (current && *current + 1 < count) ++*current, s.changed = true; break;
+    case Input::Left: if (current && *current > 0) --*current, s.changed = true, s.touched |= 1u << onRow; break;
+    case Input::Right: if (current && *current + 1 < count) ++*current, s.changed = true, s.touched |= 1u << onRow; break;
     case Input::Default:                                // only the page being looked at
         if (s.page != PageMenu) {
             const Values defaults;
             for (const Row row : kPages[s.page - 1])
-                if (value[row]) *value[row] = row == RowVsync ? defaults.vsync : row == RowScale ? defaults.resolution : row == RowAntiAliasing ? defaults.antiAliasing
-                    : row == RowDisplay ? defaults.display : row == RowShowFps ? defaults.showFps : row == RowAspect ? defaults.aspect : row == RowFov ? defaults.fov : defaults.sharpen;
+                if (value[row]) {
+                    *value[row] = row == RowVsync ? defaults.vsync : row == RowScale ? defaults.resolution : row == RowAntiAliasing ? defaults.antiAliasing
+                        : row == RowDisplay ? defaults.display : row == RowShowFps ? defaults.showFps : row == RowAspect ? defaults.aspect : row == RowFov ? defaults.fov : defaults.sharpen;
+                    s.touched |= 1u << row;
+                }
             s.changed = true;
         }
         break;
@@ -642,13 +648,25 @@ bool input(Input in)
     }
     ++s.version;
     if (trace())
-        std::fprintf(stderr, "[pc-settings] input %d -> row %d values vsync=%d res=%d aa=%d display=%d fps=%d\n", int(in), s.row,
-                     s.values.vsync, s.values.resolution, s.values.antiAliasing, s.values.display, s.values.showFps);
+        std::fprintf(stderr, "[pc-settings] input %d -> row %d values vsync=%d res=%d aa=%d display=%d fps=%d aaValues=%d\n", int(in), s.row,
+                     s.values.vsync, s.values.resolution, s.values.antiAliasing, s.values.display, s.values.showFps, s.antiAliasingValues);
     return s.row != before.row || s.page != before.page || s.changed != before.changed || std::memcmp(&s.values, &before.values, sizeof(Values)) != 0;
 }
 Snapshot snapshot() { std::lock_guard<std::mutex> lock(g_mutex); return g_state; }
 void setValues(const Values &v) { std::lock_guard<std::mutex> lock(g_mutex); g_state.values = v; g_state.needsInit = false; ++g_state.version; }
-void clearChanged() { std::lock_guard<std::mutex> lock(g_mutex); g_state.changed = false; }
+void clearChanged() { std::lock_guard<std::mutex> lock(g_mutex); g_state.changed = false; g_state.touched = 0; }
+// Issue 068. A change of the player's that is not applied yet keeps the row as they set it: it is applied in the
+// next frame, and the row follows the renderer again after that.
+void syncAntiAliasingRow(int values, int drawn)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    values = std::max(1, std::min(values, kValueCount[RowAntiAliasing]));
+    drawn = std::max(0, std::min(drawn, values - 1));
+    if (g_state.antiAliasingValues == values && (g_state.changed || g_state.values.antiAliasing == drawn)) return;
+    g_state.antiAliasingValues = values;
+    if (!g_state.changed) g_state.values.antiAliasing = drawn;
+    ++g_state.version;
+}
 // Issue 027 v4: PC SETTINGS opened from the in-play MENU starts at its first row, with the current settings.
 void restartRows() { std::lock_guard<std::mutex> lock(g_mutex); g_state.page = PageMenu; g_state.row = 0; g_state.needsInit = true; ++g_state.version; }
 }
@@ -1080,7 +1098,7 @@ const char *kHelp[kRows] = {"Waits for each display refresh: no tearing.", "How 
                             "Smooths the edges of the picture.", "Plays in a window or fullscreen.",
                             "Shows the frame rate in the top left corner (also F2).",
                             "The shape of the whole game. Choose your screen's shape; in battle you see more.", "How far you see in battle.", "Crisper edges, above 1X. Adds some grain.", "Restores this page's settings."};
-constexpr uint32_t kScales[3] = {1, 2, 4}, kSamples[5] = {1, 2, 4, 8, 16};
+constexpr uint32_t kScales[3] = {1, 2, 4};            // (anti-aliasing's values: runtime/gs/gs_aa_choice.h, issue 068)
 
 struct Tex { uint64_t id = 0; int w = 0, h = 0; };    // id: the window's picture (ps2x::host::Window::makeTexture);
                                                       // w, h: the picture's size in its source texels
@@ -1477,7 +1495,11 @@ void applyChanges(const dw5xl::pcsettings::Snapshot &s)
     using namespace dw5xl::pcsettings;
     GS &gs = g_runtime->gs();
     if (gs.getResolutionScale() != kScales[s.values.resolution]) ps2x::settings::setResolutionScale(gs, kScales[s.values.resolution]);
-    if (gs.getAASamples() != kSamples[s.values.antiAliasing]) ps2x::settings::setAntiAliasing(gs, kSamples[s.values.antiAliasing]);
+    // Issue 068: the row shows what is drawn, which changes with the render scale, so the row differing from the
+    // renderer is no sign of a choice. A new choice is made only where the player changed the row (a step, or
+    // DEFAULT); otherwise the choice stays as it is, in the renderer and in the settings file, and is drawn again
+    // when the render scale allows it.
+    if (s.touched & (1u << RowAntiAliasing)) ps2x::settings::setAntiAliasing(gs, ps2x::gs::aa::samplesOf(s.values.antiAliasing));
     const bool vsync = s.values.vsync == 0;
     ps2x::host::Window &window = ps2x::host::window();
     if (vsync != window.vsync()) window.setVsync(vsync);
@@ -1529,7 +1551,7 @@ void drawOverlay()
         const uint32_t scale = g_runtime->gs().getResolutionScale(), samples = g_runtime->gs().getAASamples();
         v.vsync = ps2x::host::window().vsync() ? 0 : 1;
         v.resolution = scale >= 4 ? 2 : scale >= 2 ? 1 : 0;
-        v.antiAliasing = samples >= 16 ? 4 : samples >= 8 ? 3 : samples >= 4 ? 2 : samples >= 2 ? 1 : 0;
+        v.antiAliasing = ps2x::gs::aa::index(samples);   // the value that is drawn (issue 068)
         v.display = ps2x::host::window().fullscreen() ? 1 : 0;
         v.showFps = g_runtime->showFps() ? 0 : 1;
         v.aspect = dw5xl::widescreen::aspect();
@@ -1539,6 +1561,13 @@ void drawOverlay()
         s = snapshot();
     }
     if (s.changed) applyChanges(s);
+    {
+        // Issue 068: the ANTI-ALIASING row offers only the values that have an effect at the render scale as it is
+        // now, and shows the one that is drawn (runtime/gs/gs_aa_choice.h).
+        GS &gs = g_runtime->gs();
+        syncAntiAliasingRow(ps2x::gs::aa::values(gs.getMaxAASamples()), ps2x::gs::aa::index(gs.getAASamples()));
+        s = snapshot();
+    }
     if (!g_assets.tried) buildAssets();
     if (!g_assets.ok) return;
     float rx, ry, rw, rh; g_runtime->pictureRect(rx, ry, rw, rh);
@@ -1616,7 +1645,7 @@ void drawOverlay()
             image(dl, m, t, x, y + 4, 12.0f * float(t.w) / 16.0f, 20);
             continue;
         }
-        const int count = r == RowScale || r == RowAspect ? 3 : r == RowAntiAliasing ? 5 : 2;
+        const int count = r == RowScale || r == RowAspect ? 3 : r == RowAntiAliasing ? std::max(1, std::min(s.antiAliasingValues, 5)) : 2;
         for (int v = 0; v < count; ++v) {
             const int cur = v == values[r] ? 1 : 0;
             if (r == RowVsync || r == RowShowFps || r == RowSharpen || (r == RowAntiAliasing && v == 0)) {   // ON / OFF pictures (OFF also for anti-aliasing)
@@ -1636,7 +1665,10 @@ void drawOverlay()
             }
         }
     }
-    help(A.help[rows[s.row]]);
+    // Issue 068: where no anti-aliasing has an effect (the render scale uses every sample the graphics card has)
+    // the row shows OFF alone, and its help line says why.
+    if (rows[s.row] == RowAntiAliasing && s.antiAliasingValues <= 1) help(smallTex("Not available at this render scale."));
+    else help(A.help[rows[s.row]]);
 }
 }
 
