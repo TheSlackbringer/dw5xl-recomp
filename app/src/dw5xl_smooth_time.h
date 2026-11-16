@@ -130,97 +130,36 @@ namespace dw5xl::smooth
         bool m_any = false;
     };
 
-    // "Never slower" (v3.5, change 6): how many pictures per game frame this PC makes without holding the game up.
-    // The choice is one of a few levels, from the fewest pictures (a fixed-rate display: the largest step that
-    // still shows at least the game's own rate; a following display: one picture per game frame) to the most
-    // (every refresh; as many per frame as the display's top rate and the caller allow).
-    // The measure of harm is the game's own spare time: how long before the field in which it sends a list the
-    // game had finished building it. A level fits while the game keeps its reserve. Measured 2026-11-11: with no
-    // pictures the game has 13-16 ms to spare in the light battle and never comes near its reserve; pictures that
-    // run a few milliseconds past the field's start do not hurt it; a single short moment can be a hiccup of the
-    // PC. So only repeated trouble counts.
-    //  - It starts at the fewest.
-    //  - Up one level: after kWindow frames without the game held up and without a picture that did not fit, and
-    //    only when the pictures the next level
-    //    adds to a frame's largest batch fit before the next field's start in the tightest frame since this level
-    //    began. (Measured 2026-11-11: a guess from the game's spare time let the rate climb to three pictures in a
-    //    frame, which then cost the game fields. A level that only makes the largest batch more frequent needs
-    //    no more room.)
-    //  - Down one level: when the game was held up in kHeldUpMoments separate moments, or in kHeldUpFrames
-    //    frames, of the last kWindow. Below the fewest: off (no pictures; the window shows the game's own).
-    //  - Pictures that did not fit (v3.8, change 3; the pictures' own device): a frame with a picture that was cut
-    //    off, because it was still being drawn when the next frame's pictures needed the device. It counts as the
-    //    game held up does: two separate moments, or ten frames, bring the rate down one level. At the fewest
-    //    pictures they pause ("off") and are tried again after the wait. Nothing foretold counts: a picture that
-    //    ran to its end, however late, is the head start's matter.
-    //  - After every change the next kSettle frames are not judged (the game needs a few frames to recover).
-    //  - A level that did not fit is tried again only after a wait that doubles each time.
-    class RateChoice
-    {
-      public:
-        // The numbers of the rule (frames are game frames):
-        static constexpr int kWindow = 100;        // the frames looked at (2 s at 50 a second)
-        static constexpr int kHeldUpMoments = 2;   // "down": the game was held up in this many separate moments of them
-        static constexpr int kHeldUpFrames = 10;   // ... or in this many of them
-        static constexpr int kSettle = 25;         // frames not judged after a change
-        static constexpr int kFirstWait = 1000;    // a level that did not fit waits 1000 frames (20 s), then twice
-        static constexpr int kLongestWait = 16000; // that each time, at most 16000 (about five minutes)
-
-        // One game frame as measured.
-        struct Frame
-        {
-            bool heldUp = false; // the game finished its next frame with less than its reserve to spare, or missed its field
-            bool cutOff = false; // v3.8, the pictures' own device: a picture of the frame was cut off (it was still
-                                 // being drawn when the next frame's pictures needed the device)
-            double spare = 0.0;  // the game's spare time in that frame
-            double reserve = 0.0; // the spare time the game is to keep
-            double room = 0.0;   // how long before the next field began the frame's last picture left the device
-                                 // (below zero: after it); a frame without pictures: the length of a field
-            double cost = 0.0;   // the device time of one picture (0: not known)
-        };
-
-        // The display and the game: a change starts the choice afresh. `mostPerFrame`: the caller's own limit.
-        void configure(bool follows, double displayPeriod, double fieldPeriod, int mostPerFrame);
-        void frame(const Frame &frame);
-
-        bool on() const { return m_level >= 0; }
-        int step() const;     // fixed rate: a new picture every step-th refresh
-        int perFrame() const; // following display: pictures per game frame
-        int level() const { return m_level; }
-        int levels() const { return m_levels; }
-        double picturesPerFrame(int level) const;
-        // The most pictures one frame gets at a level (a frame's share of the refreshes is not a whole number).
-        int largestBatch(int level) const;
-
-      private:
-        void changed();
-        bool m_configured = false, m_follows = false;
-        double m_displayPeriod = 0.0, m_fieldPeriod = 0.0;
-        int m_most = 1, m_levels = 1, m_level = 0;
-        std::deque<Frame> m_frames;      // since the last change, newest last, at most kWindow
-        int m_settle = 0;                // frames still not judged after a change
-        double m_leastRoom = 1e18;       // the tightest frame since this level began
-        double m_leastSpare = 1e18;      // the game's least spare time since this level began
-        int64_t m_count = 0;             // frames seen
-        std::vector<int64_t> m_notBefore; // per level: not tried again before this frame count
-        std::vector<int> m_wait;         // per level: the wait its next failure gets
-    };
-
     // Amendment v3.14 (approved 2026-11-15): how many in-between pictures a game frame gets is decided for every
     // frame from what the last pictures cost, straight for the display's rate. It replaces the rate choice of
     // v3.5 and v3.8 (levels climbed one by one; a level that did not fit waited 20 seconds to five minutes).
-    //  - Not known yet what a picture costs: as many as the display's rate asks for (no climb).
-    //  - Known: as many as the pictures' device draws in nine tenths of a game frame, by the highest cost a picture
-    //    had lately (the next frame's pictures need the device after one frame), and no more than can each be
-    //    handed to the window before its instant, by the longest time that took lately.
-    //  - Trouble in the frame before (the game lost its reserve, or a picture was cut off): one fewer than that
-    //    frame started, at once: a limit.
-    //  - The limit goes up by one when the last kEvidence frames at it had no trouble and, in the tightest of
-    //    them, room on the device for another picture at the highest cost. If that raise makes trouble, the next
-    //    one asks for twice the room (and so on): a count that does not fit is not tried over and over.
-    //  - What trouble taught is forgotten when a picture's cost has changed by a tenth (another scene).
-    //  - While none fits there are no pictures to measure. Then one picture is started every kEvidence-th frame,
-    //    unless the game was held up in the frame before; the next frames decide from what it measured.
+    // The count in force, as worked out again on 2026-11-16 from the first runs in the game (there the count
+    // changed 14 times a second at 4X and twice a second at 1X: a single cut-off picture took one away for ten
+    // frames, and one slow picture switched all of them off until its time was forgotten):
+    //  - The first decision: as many as the display's rate asks for (no climb). When it is known what a picture
+    //    costs: no more than the pictures' device draws in nine tenths of a game frame by the highest cost a
+    //    picture had lately, and no more than can each be handed to the window before its instant, by the longest
+    //    time that took lately.
+    //  - Fewer at once: when the game lost its reserve in a frame at this count, or the window presented one of
+    //    the game's own pictures late or not at all (one fewer), and when a picture costs more than this count
+    //    has room for (as many as fit).
+    //  - One fewer for lost pictures: when a picture was lost in kLost of the last kLostOf frames at this count
+    //    (a tenth). Lost: cut off (still being drawn when the next frame's pictures needed the device) or late (not
+    //    ready at its instant, so the window left it out). A single lost picture changes nothing: it costs that one
+    //    picture, and a frame at one fewer would have shown no more.
+    //  - One more only on evidence: the last kEvidence frames at this count, in a row, without a lost picture and
+    //    with the game's reserve kept; in the middle one of them room for the pictures a higher count adds, up to
+    //    the next frame's end from when the frame's last picture was ready (the graphics card's time is in
+    //    that; a picture needs what lay between two pictures, or its work on the device where that is more);
+    //    and the higher count's pictures each in time for their instants, by when those frames' pictures were
+    //    ready. (The middle one: a single tight frame is no more a hindrance than a single lost picture.)
+    //  - A raise has held when kLostOf frames at the higher count have gone by. One that is taken back before
+    //    that has failed, and the next raise to that count asks for twice the room (and so on): a count that does
+    //    not fit is not tried over and over. After a raise that held, or in another scene (a picture's cost has
+    //    changed by a tenth), one picture's room is asked for again.
+    //  - At none there is nothing to measure. Then one picture is started every kEvidence-th frame, unless the
+    //    game was held up in the frame before; when it is shown and leaves room, the fewest pictures are made again
+    //    (it was in time: nothing is foretold from older pictures).
     // Nothing here counts time: every step is taken on measurements of frames.
     // The number is turned into the time line's terms: on a display that follows the window, that many in-between
     // pictures a game frame beside the game's own picture, not faster than the display's top rate; on a
@@ -230,10 +169,12 @@ namespace dw5xl::smooth
     {
       public:
         static constexpr double kShare = 0.9;   // of a game frame: the pictures' device has that long
-        static constexpr double kDecay = 0.98;  // the highest values lately: each frame they come down by this
+        static constexpr double kDecay = 0.98;  // the highest values lately: with each measurement they come down by this
         static constexpr double kChanged = 0.9; // another scene: a picture's cost below this share, or above 1 / it
         static constexpr int kEvidence = 10;    // frames a raise is decided from; a measuring picture every so many
         static constexpr double kMostRoom = 64.0; // the room asked for doubles up to this many pictures' cost
+        static constexpr int kLostOf = 50;      // the last frames at a count that are looked at for lost pictures
+        static constexpr int kLost = 5;         // one fewer when a picture was lost in this many of them
 
         // The display and the game; `most`: the caller's own limit of pictures a frame.
         void configure(bool follows, double displayPeriod, double fieldPeriod, int most);
@@ -242,43 +183,82 @@ namespace dw5xl::smooth
         // How long after a frame's end its first picture could be handed to the window, and how much later each
         // further one (ms; `eachMs` below zero: the frame had one picture). One call per frame with pictures.
         void ready(double firstMs, double eachMs);
-        // The frame before.
+        // A frame whose pictures are all accounted for.
         struct Before
         {
             int started = 0;     // pictures it started
             bool heldUp = false; // the game finished its next frame with less than its reserve, or missed its field
             bool cutOff = false; // a picture was cut off: still being drawn when the next frame's needed the device
-            double room = 0.0;   // how long before the next frame's end its last picture left the device (ms)
+            bool late = false;   // a picture was not ready at its instant: the window left it out
+            // Not a frame but a moment: the window presented a field's own picture late, or not at all. It is
+            // laid to the count of `turn` as a frame is in which the game was held up (the other fields but
+            // `started` and `turn` are not read).
+            bool ownLate = false;
+            double room = 0.0;   // how long before the next frame's end its last picture could be handed to the window (ms)
+            // How long after the frame's end its first picture could be handed to the window, and how much later
+            // each further one (ms; below zero: not known, or the frame had one picture).
+            double readyFirst = -1.0, readyEach = -1.0;
+            int turn = -1;       // turn() when the frame was decided: it speaks for that count only (-1: for today's)
         };
+        // What such a frame tells. One call for each, oldest first, before the decision they are to count for.
+        void verdict(const Before &before);
         // Decides this frame: the pictures the device may draw for it. `untilLine`: from now (the frame's end) to
         // the start of the frame's stretch on the time line (ms).
-        int frame(const Before &before, double untilLine);
+        int decide(double untilLine);
+        // Both: the frame before, then this frame's decision.
+        int frame(const Before &before, double untilLine)
+        {
+            verdict(before);
+            return decide(untilLine);
+        }
 
         int pictures() const { return m_pictures; }    // the last decision
         bool measuring() const { return m_measuring; } // ... was a single measuring picture
-        int limit() const { return m_limit; }          // from trouble: at most so many (-1: none)
+        int count() const { return m_count; }          // the count in force (below zero: nothing decided yet)
+        int turn() const { return m_turn; }            // goes up with every change of the count
         bool on() const { return m_pictures > 0; }
         int step() const { return m_step; } // fixed rate: a new picture every step-th refresh
         int perFrame() const { return m_follows ? m_pictures : 0; } // following display: in-between pictures a frame
         int mostPictures() const; // what the display's rate asks of the device at most
         double highCost() const { return m_high; }
         double highReady() const { return m_readyFirst; }
+        // A raise to `count` asks for room for this many times the pictures it adds.
+        double roomAsked(int count) const { return count >= 0 && static_cast<size_t>(count) < m_factors.size() ? m_factors[static_cast<size_t>(count)] : 1.0; }
+        // Why the count last changed (for the log).
+        enum class Why { None, First, HeldUp, OwnLate, Lost, Cost, Evidence };
+        Why why() const { return m_why; }
+        static const char *name(Why why);
 
       private:
         int byDisplay() const;
+        int byCost() const;
         int largestStep() const;
         int batch(int step) const;
-        bool inTime(int pictures, int step, double untilLine) const;
+        int settle(int count) const;
+        int stepOf(int count) const;
+        int above(int count) const;
+        int firstFit(int count, double untilLine) const;
+        bool inTime(int pictures, int step, double untilLine, double first, double each) const;
+        void lower(Why why);
+        void changed();
         bool m_configured = false, m_follows = false;
         double m_displayPeriod = 0.0, m_fieldPeriod = 0.0;
         int m_most = 1;
         double m_mean = 0.0, m_high = 0.0; // a picture's cost: smoothed, and the highest lately
         double m_readyFirst = -1.0, m_readyEach = 0.0; // the longest lately (below zero: not known)
-        int m_limit = -1;
-        double m_meanAtLimit = 0.0;
-        double m_factor = 1.0;             // the room a raise asks for, in pictures' cost
-        bool m_raised = false;             // the limit was raised and has not held kEvidence frames yet
-        std::deque<double> m_rooms;        // the frames at the limit without trouble: their room, newest last
+        double m_eachMean = 0.0;           // the time between two pictures of a frame, smoothed (0: not known)
+        int m_count = -1;                  // the count in force
+        int m_turn = 0;
+        Why m_why = Why::None;
+        std::deque<bool> m_recent;         // the last frames at this count: a picture was lost (newest last)
+        int m_lost = 0;                    // ... in so many of them
+        struct Evidence { double room, first, each; };
+        std::deque<Evidence> m_evidence;   // the last frames at this count in a row without trouble: their room, and
+                                           // when their pictures were ready
+        std::vector<double> m_factors;     // per count: the room a raise to it asks for, in the cost of the pictures it adds
+        bool m_raised = false;             // the count was raised and has not held kLostOf frames yet
+        double m_meanAtLesson = 0.0;       // a picture's cost when a raise last failed (0: none to forget)
+        bool m_heldUp = false;             // a frame told of since the last decision had the game held up
         int m_sinceMeasure = 0;
         int m_pictures = 0, m_step = 1;
         bool m_measuring = false;

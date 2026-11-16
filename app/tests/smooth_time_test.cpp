@@ -396,128 +396,20 @@ int main()
         check(c.wants(4.0), "a frame with several pictures counts once, with the largest need (5 ms, later 4 ms: 4 ms)");
     }
 
-    // "Never slower": the rate choice.
-    {
-        RateChoice a, b, c, d, e, f;
-        a.configure(false, 1000.0 / 240.0, kField, 5);
-        b.configure(false, 1000.0 / 60.0, kField, 5);
-        c.configure(false, 1000.0 / 120.0, kField, 3);
-        d.configure(false, 1000.0 / 120.0, kField, 2);
-        e.configure(true, 1000.0 / 240.0, kField, 3);
-        f.configure(true, 8.0, kField, 3);
-        check(a.levels() == 4 && a.step() == 4 && b.levels() == 1 && b.step() == 1 && c.levels() == 2 && c.step() == 2 &&
-                  d.levels() == 1 && d.step() == 2 && e.levels() == 3 && e.perFrame() == 1 && f.levels() == 2,
-              "the levels: never fewer pictures than game frames, never more per frame than the caller or the display allows");
-        check(std::fabs(a.picturesPerFrame(0) - 1.2) < 1e-9 && std::fabs(a.picturesPerFrame(3) - 4.8) < 1e-9 &&
-                  std::fabs(e.picturesPerFrame(2) - 3.0) < 1e-9,
-              "pictures per game frame at each level (240 Hz: 1.2 at every fourth refresh, 4.8 at every refresh)");
-    }
-    {
-        // A PC on a 240 Hz display: a frame's pictures leave the device 12 ms before the next field less 4.4 ms each:
-        // two fit; three run 1.2 ms past the field's start and take the game's spare time below its reserve.
-        const auto run = [](double reported, int frames, int &heldUpFrames, int &attempts, int &lastStep) {
-            RateChoice choice;
-            choice.configure(false, 1000.0 / 240.0, kField, 5);
-            heldUpFrames = attempts = 0;
-            int before = choice.level();
-            for (int i = 0; i < frames; ++i)
-            {
-                RateChoice::Frame frame;
-                frame.room = 12.0 - 4.4 * choice.largestBatch(choice.level());
-                frame.spare = frame.room < 0.0 ? 2.0 : 14.0;
-                frame.reserve = 5.0;
-                frame.heldUp = frame.spare < frame.reserve;
-                frame.cost = reported;
-                heldUpFrames += frame.heldUp ? 1 : 0;
-                choice.frame(frame);
-                if (choice.level() == 2 && before != 2)
-                    ++attempts;
-                before = choice.level();
-            }
-            lastStep = choice.step();
-        };
-        int heldUp = 0, attempts = 0, step = 0;
-        run(4.4, 3000, heldUp, attempts, step);
-        check(step == 3 && heldUp == 0 && attempts == 0,
-              "it goes up to every third refresh (1.6 pictures a frame, two at most) and stops: a third in a frame would not fit");
-        run(1.0, 20000, heldUp, attempts, step);
-        check(step == 3 && attempts >= 2 && attempts <= 6 && heldUp == attempts * (RateChoice::kSettle + RateChoice::kHeldUpFrames),
-              "a level that holds the game up is left after ten frames and tried again only after a wait that doubles");
-    }
-    {
-        // The game is held up: one moment may be a hiccup of the PC and changes nothing; a second one within the
-        // window does. The frames right after a change are not judged.
-        RateChoice choice;
-        choice.configure(true, 0.0, kField, 3);
-        RateChoice::Frame fine;
-        fine.room = 3.0; // no room for a second picture: it stays at one per frame
-        fine.spare = 8.0;
-        fine.reserve = 5.0;
-        fine.cost = 4.4;
-        RateChoice::Frame hurt = fine;
-        hurt.heldUp = true;
-        hurt.spare = 1.0;
-        for (int i = 0; i < 30; ++i)
-            choice.frame(fine);
-        for (int i = 0; i < 4; ++i)
-            choice.frame(hurt); // one moment, four frames long
-        for (int i = 0; i < 10; ++i)
-            choice.frame(fine);
-        const bool stillOn = choice.on();
-        choice.frame(hurt); // the second moment
-        const bool off = !choice.on();
-        int onAgain = -1;
-        for (int i = 0; i < 1200 && onAgain < 0; ++i)
-        {
-            choice.frame(hurt); // while it is off nothing is judged
-            if (choice.on())
-                onAgain = i;
-        }
-        check(stillOn && off && onAgain >= 990 && onAgain <= 1000,
-              "held up once: nothing changes; a second moment at the fewest pictures: off, and on again after the wait");
-        for (int i = 0; i < RateChoice::kSettle; ++i)
-            choice.frame(hurt);
-        const bool settled = choice.on();
-        choice.frame(hurt);
-        choice.frame(fine);
-        const bool oneMoment = choice.on();
-        choice.frame(hurt);
-        check(settled && oneMoment && !choice.on(), "the frames right after a change are not judged; those after them are");
-    }
-    {
-        // A following display with room for two more pictures a frame: up one level at a time.
-        RateChoice choice;
-        choice.configure(true, 1000.0 / 240.0, kField, 4);
-        int ups = 0, before = choice.level();
-        for (int i = 0; i < 2000; ++i)
-        {
-            RateChoice::Frame frame;
-            frame.room = 14.0 - 4.4 * choice.perFrame();
-            frame.spare = 12.0;
-            frame.reserve = 5.0;
-            frame.heldUp = frame.spare < frame.reserve;
-            frame.cost = 4.4;
-            choice.frame(frame);
-            ups += choice.level() > before ? 1 : 0;
-            before = choice.level();
-        }
-        const int perFrame = choice.perFrame();
-        choice.configure(true, 1000.0 / 240.0, kField, 4);
-        const bool kept = choice.perFrame() == perFrame;
-        choice.configure(false, 1000.0 / 60.0, kField, 3);
-        check(perFrame == 3 && ups == 2 && kept && choice.on() && choice.step() == 1,
-              "a following display: up to three pictures a frame, where a fourth would not fit; the same display keeps the "
-              "choice, another starts afresh");
-    }
-
     // Amendment v3.14 (approved 2026-11-15): how many in-between pictures a frame gets is decided for every frame
     // from measured cost, straight for the display's rate (FrameBudget). It replaces the rate choice: no levels
-    // climbed one by one, and no waiting time after trouble.
+    // climbed one by one, and no waiting time after trouble. The rules for lost pictures and for raises are
+    // those of 2026-11-16 (the header says why).
     constexpr double k240 = 1000.0 / 240.0, k120 = 1000.0 / 120.0, k60 = 1000.0 / 60.0;
     const auto calm = [](int started, double room = 20.0) {
         FrameBudget::Before before;
         before.started = started;
         before.room = room;
+        return before;
+    };
+    const auto heldUpAt = [&](int started) {
+        FrameBudget::Before before = calm(started);
+        before.heldUp = true;
         return before;
     };
     {
@@ -559,9 +451,17 @@ int main()
         heavy.configure(true, k240, kField, 5);
         heavy.cost(25.0);
         check(heavy.frame(calm(0), 0.0) == 0 && !heavy.on(), "v3.14: a picture that costs more than a frame: none");
+        // A picture that costs more from one frame to the next: as many as fit, at once.
+        FrameBudget dearer;
+        dearer.configure(true, k240, kField, 5);
+        dearer.cost(5.0);
+        dearer.frame(calm(0), 0.0);
+        dearer.cost(8.0);
+        check(dearer.frame(calm(3), 0.0) == 2 && dearer.why() == FrameBudget::Why::Cost,
+              "v3.14: a picture costs 8 ms where it cost 5: two a frame from the next frame on");
     }
     {
-        // Each picture in time for its instant, by the longest time that took lately.
+        // The first decision: each picture in time for its instant, by the longest time that took lately.
         FrameBudget follows;
         follows.configure(true, k240, kField, 5);
         follows.cost(4.0);
@@ -581,104 +481,285 @@ int main()
         one.ready(13.0, 9.0);
         // Start 4 ms after the end: three are due at 9, 14, 19 (ready 13: late); two at 10.7, 17.3 (late); one at 14.
         check(one.frame(calm(0), 4.0) == 1, "v3.14: as many as are in time: one where three and two would be late");
+        // After the first decision one slow picture switches nothing off: what it did is told by the frames (below).
+        FrameBudget slowOne;
+        slowOne.configure(true, k240, kField, 5);
+        slowOne.cost(4.0);
+        slowOne.ready(12.0, 4.0);
+        slowOne.frame(calm(0), 14.0);
+        slowOne.ready(57.0, 4.0); // one picture took 57 ms (measured at 4X on 2026-11-15)
+        bool kept = true;
+        for (int i = 0; i < 40; ++i)
+            kept = slowOne.frame(calm(3, 8.0), 14.0) == 3 && kept;
+        check(kept, "v3.14: one picture that took very long does not take the pictures away for the frames after it");
     }
     {
-        // Trouble: one fewer at once; up again on the evidence of ten frames with room; a raise that failed asks for
-        // twice the room the next time.
-        FrameBudget b;
-        b.configure(true, k240, kField, 5);
-        b.cost(5.0);
-        check(b.frame(calm(0), 0.0) == 3, "v3.14 trouble: three pictures to begin with");
-        FrameBudget::Before cut = calm(3);
-        cut.cutOff = true;
-        check(b.frame(cut, 0.0) == 2 && b.limit() == 2, "v3.14 trouble: a picture cut off: the very next frame gets one fewer");
-        bool held = true;
-        for (int i = 0; i < 9; ++i)
-            held = b.frame(calm(2, 6.0), 0.0) == 2 && held;
-        check(held, "v3.14 trouble: nine frames with room are not yet the evidence for more");
-        check(b.frame(calm(2, 6.0), 0.0) == 3, "v3.14 trouble: the tenth is: one more again (room for a picture of 5 ms in each)");
-        check(b.frame(cut, 0.0) == 2, "v3.14 trouble: that raise made trouble: back at once");
-        bool stays = true;
-        for (int i = 0; i < 30; ++i)
-            stays = b.frame(calm(2, 6.0), 0.0) == 2 && stays;
-        check(stays, "v3.14 trouble: the same room is no evidence any more (twice the room is asked for after a failed raise)");
-        int after = 0;
-        for (int i = 0; i < 10; ++i)
-            after = b.frame(calm(2, 11.0), 0.0);
-        check(after == 3, "v3.14 trouble: twice the room in ten frames is");
-        bool kept = true;
-        for (int i = 0; i < 30; ++i)
-            kept = b.frame(calm(3, 6.0), 0.0) == 3 && kept;
-        check(kept && b.limit() == -1, "v3.14 trouble: a raise that holds stays, and the limit is gone");
-
-        // Tight frames are no evidence.
-        FrameBudget t;
-        t.configure(true, k240, kField, 5);
-        t.cost(5.0);
-        t.frame(calm(0), 0.0);
-        t.frame(cut, 0.0);
-        bool low = true;
-        for (int i = 0; i < 40; ++i)
-            low = t.frame(calm(2, i % 10 == 3 ? 2.0 : 6.0), 0.0) == 2 && low;
-        check(low, "v3.14 trouble: with one frame in ten that had no room for another picture the count stays");
-
-        // The game held up counts as a cut-off picture does.
+        // The game held up: one fewer at once.
         FrameBudget h;
         h.configure(true, k240, kField, 5);
         h.cost(5.0);
-        h.frame(calm(0), 0.0);
-        FrameBudget::Before slow = calm(3);
-        slow.heldUp = true;
-        check(h.frame(slow, 0.0) == 2, "v3.14 trouble: the game held up: one fewer at once");
+        check(h.frame(calm(0), 0.0) == 3, "v3.14 trouble: three pictures to begin with");
+        check(h.frame(heldUpAt(3), 0.0) == 2 && h.count() == 2 && h.why() == FrameBudget::Why::HeldUp,
+              "v3.14 trouble: the game held up: the very next frame gets one fewer");
+        // The game's own picture presented late, or not at all: as the game held up.
+        FrameBudget own;
+        own.configure(true, k240, kField, 5);
+        own.cost(5.0);
+        own.frame(calm(0), 0.0);
+        FrameBudget::Before ownLate;
+        ownLate.started = 3;
+        ownLate.ownLate = true;
+        const int afterOwn = own.frame(ownLate, 0.0);
+        ownLate.turn = own.turn() - 1;
+        check(afterOwn == 2 && own.why() == FrameBudget::Why::OwnLate && own.frame(ownLate, 0.0) == 2,
+              "v3.14 trouble: the game's own picture presented late: one fewer at once; laid to another count's pictures: nothing");
+        // A frame decided under another count says nothing of this one.
+        FrameBudget::Before old = heldUpAt(3);
+        old.turn = h.turn() - 1;
+        check(h.frame(old, 0.0) == 2, "v3.14 trouble: a frame that was decided before the count changed does not change it again");
     }
     {
-        // Another scene: what trouble taught is forgotten when a picture's cost has changed by a tenth.
+        // Lost pictures (cut off, or late): a single one changes nothing; in five of the last fifty frames: one fewer.
+        FrameBudget::Before cut = calm(3, 2.0), late = calm(3, 2.0);
+        cut.cutOff = true;
+        late.late = true;
         FrameBudget b;
         b.configure(true, k240, kField, 5);
         b.cost(5.0);
         b.frame(calm(0), 0.0);
-        FrameBudget::Before cut = calm(3);
-        cut.cutOff = true;
-        b.frame(cut, 0.0);
-        for (int i = 0; i < 40; ++i)
+        bool kept = b.frame(cut, 0.0) == 3;
+        for (int i = 0; i < 60; ++i)
+            kept = b.frame(calm(3, 2.0), 0.0) == 3 && kept;
+        check(kept, "v3.14 lost: a single picture cut off changes nothing");
+        for (int i = 0; i < 200; ++i)
+            kept = b.frame(i % 20 == 0 ? late : calm(3, 2.0), 0.0) == 3 && kept;
+        check(kept, "v3.14 lost: a picture late in one frame of twenty changes nothing");
+        FrameBudget m;
+        m.configure(true, k240, kField, 5);
+        m.cost(5.0);
+        m.frame(calm(0), 0.0);
+        int fewer = -1;
+        for (int i = 0; i < 50 && fewer < 0; ++i)
         {
-            b.cost(4.0); // a lighter scene: the smoothed cost comes down from 5 to 4
-            b.frame(calm(2, 2.0), 0.0);
+            if (m.frame(i % 10 == 0 ? cut : i % 10 == 5 ? late : calm(3, 2.0), 0.0) == 2)
+                fewer = i;
         }
-        check(b.limit() == -1 && b.pictures() == 3, "v3.14: a lighter scene (a picture costs a tenth less) lifts the limit without any evidence of room");
+        check(fewer == 20 && m.why() == FrameBudget::Why::Lost,
+              "v3.14 lost: a picture cut off or late in every fifth frame: one fewer with the fifth such frame (cut off and late count alike)");
+        // Everything lost (the graphics card cannot keep up at all): none within twenty frames.
+        FrameBudget all;
+        all.configure(true, k240, kField, 5);
+        all.cost(5.0);
+        int count = all.frame(calm(0), 0.0), frames = 0;
+        for (; frames < 40 && count > 0; ++frames)
+        {
+            FrameBudget::Before before = calm(count, 2.0);
+            before.late = true;
+            count = all.frame(before, 0.0);
+        }
+        check(count == 0 && frames <= 20, "v3.14 lost: every frame loses a picture: none after fifteen frames");
     }
     {
-        // R4: nothing keeps pictures off beyond the measurements. With none fitting, a measuring picture every tenth
-        // frame; when what it measured fits, the next frame has its pictures.
+        // One more only on evidence: ten frames in a row without trouble, with room. A raise that is taken back before
+        // it has held fifty frames asks for twice the room the next time.
         FrameBudget b;
         b.configure(true, k240, kField, 5);
         b.cost(5.0);
-        b.ready(30.0, 5.0); // far too late for any instant
-        int pictures = 0, measuring = 0, firstMeasure = -1;
+        b.frame(calm(0), 0.0);
+        b.frame(heldUpAt(3), 0.0);
+        bool held = true;
+        for (int i = 0; i < 9; ++i)
+            held = b.frame(calm(2, 6.0), 0.0) == 2 && held;
+        check(held, "v3.14 raise: nine frames with room are not yet the evidence for more");
+        check(b.frame(calm(2, 6.0), 0.0) == 3 && b.why() == FrameBudget::Why::Evidence,
+              "v3.14 raise: the tenth is: one more again (room for a picture of 5 ms in each)");
+        check(b.frame(heldUpAt(3), 0.0) == 2, "v3.14 raise: that raise held the game up: back at once");
+        bool stays = true;
+        for (int i = 0; i < 30; ++i)
+            stays = b.frame(calm(2, 6.0), 0.0) == 2 && stays;
+        check(stays && b.roomAsked(3) == 2.0, "v3.14 raise: the same room is no evidence any more (twice the room is asked for after a failed raise)");
+        int after = 2, needed = 0;
+        for (; needed < 10 && after == 2; ++needed)
+            after = b.frame(calm(2, 11.0), 0.0);
+        check(after == 3 && needed == 6, "v3.14 raise: twice the room in most of the last ten frames is");
+        bool kept = true;
+        for (int i = 0; i < 49; ++i)
+            kept = b.frame(calm(3, 6.0), 0.0) == 3 && kept;
+        check(kept && b.roomAsked(3) == 2.0, "v3.14 raise: forty-nine frames at the higher count: it has not held yet");
+        check(b.frame(calm(3, 6.0), 0.0) == 3 && b.roomAsked(3) == 1.0, "v3.14 raise: fifty: it has held, and one picture's room is asked for again");
+
+        // A lost picture among the ten: the row starts again. Tight frames are no evidence.
+        FrameBudget t;
+        t.configure(true, k240, kField, 5);
+        t.cost(5.0);
+        t.frame(calm(0), 0.0);
+        t.frame(heldUpAt(3), 0.0);
+        bool low = true;
+        for (int i = 0; i < 40; ++i)
+        {
+            FrameBudget::Before before = calm(2, 6.0);
+            before.late = i % 9 == 8;
+            low = t.frame(before, 0.0) == 2 && low;
+        }
+        check(low, "v3.14 raise: with a late picture in every ninth frame there are never ten in a row: the count stays");
+        // Room in the middle one of the ten frames: a single tight frame is no hindrance (a single lost picture is
+        // none either); most of them tight is.
+        FrameBudget r, r2;
+        for (FrameBudget *b : {&r, &r2})
+        {
+            b->configure(true, k240, kField, 5);
+            b->cost(5.0);
+            b->frame(calm(0), 0.0);
+            b->frame(heldUpAt(3), 0.0);
+        }
+        low = true;
+        for (int i = 0; i < 40; ++i)
+            low = r.frame(calm(2, i % 10 < 6 ? 2.0 : 6.0), 0.0) == 2 && low;
+        check(low, "v3.14 raise: with six frames in ten that had no room for another picture the count stays");
+        int up = 2;
+        for (int i = 0; i < 10; ++i)
+            up = r2.frame(calm(2, i % 10 == 3 ? 2.0 : 6.0), 0.0);
+        check(up == 3, "v3.14 raise: one frame in ten without that room does not keep the count down");
+
+        // The higher count's pictures have to be in time for their instants, by when the pictures of the ten frames
+        // themselves were ready.
+        const auto readyAt = [&](int started, double room, double first, double each) {
+            FrameBudget::Before before = calm(started, room);
+            before.readyFirst = first;
+            before.readyEach = each;
+            return before;
+        };
+        FrameBudget u;
+        u.configure(true, k240, kField, 5);
+        u.cost(5.0);
+        u.frame(calm(0), 14.0);
+        u.frame(heldUpAt(3), 14.0);
+        // The stretch starts 14 ms after the frame's end: three are due at 19, 24, 29. With two a frame the first
+        // was ready after 18 ms and the second 6 ms later: a third would be ready at 30.
+        bool two = true;
+        for (int i = 0; i < 30; ++i)
+            two = u.frame(readyAt(2, 8.0, 18.0, 6.0), 14.0) == 2 && two;
+        check(two, "v3.14 raise: no third picture while it would be late for its instant");
+        int got = 2, sooner = 0;
+        for (; sooner < 20 && got == 2; ++sooner)
+            got = u.frame(readyAt(2, 8.0, 16.0, 5.0), 14.0);
+        check(got == 3 && sooner == 6, "v3.14 raise: when most of the last ten frames' pictures were ready soon enough for a third, it comes back");
+
+        // The graphics card's time: the room is up to when a frame's last picture was ready, and a further picture
+        // needs what lies between two of them where that is more than its work on the pictures' device.
+        // (Measured at 4X on 2026-11-16: 3 ms of work, 5 ms between two pictures; a third picture was tried again
+        // and again and each time took the graphics card's time from the game's own pictures.)
+        FrameBudget g;
+        g.configure(true, k240, kField, 5);
+        g.cost(3.0);
+        g.frame(calm(0), 17.0);
+        g.frame(heldUpAt(3), 17.0);
+        bool noThird = true;
+        for (int i = 0; i < 30; ++i)
+            noThird = g.frame(readyAt(2, 4.0, 11.0, 5.0), 17.0) == 2 && noThird;
+        check(noThird, "v3.14 raise: no third picture where 4 ms are left and a picture needs 5 ms between two, though its work on the device is 3 ms");
+        int third = 2;
+        for (int i = 0; i < 10; ++i)
+            third = g.frame(readyAt(2, 6.0, 9.0, 5.0), 17.0);
+        check(third == 3, "v3.14 raise: with 6 ms left it comes");
+
+        // A hiccup that took every picture away, after a picture that took 94 ms (measured at 4X on 2026-11-16: the
+        // count then stayed at none for 641 frames although every measuring picture was shown in good time).
+        FrameBudget k;
+        k.configure(true, k240, kField, 5);
+        k.cost(3.5);
+        k.frame(calm(0), 17.0);
+        k.ready(94.0, 5.0);
+        k.frame(heldUpAt(3), 17.0);
+        k.frame(heldUpAt(2), 17.0);
+        k.frame(heldUpAt(1), 17.0);
+        int waited = 0;
+        for (; waited < 12 && !k.measuring(); ++waited)
+            k.frame(calm(0), 17.0);
+        const bool measured = k.measuring();
+        const int one = k.frame(readyAt(1, 14.0, 12.0, -1.0), 17.0);
+        int second = one;
+        for (int i = 0; i < 10; ++i)
+            second = k.frame(readyAt(1, 14.0, 12.0, -1.0), 17.0);
+        check(measured && one == 1 && second == 2,
+              "v3.14 raise: after a hiccup that took all pictures away, the first measuring picture that is shown brings one "
+              "back and ten frames more the second, whatever a picture took before the hiccup");
+
+        // A lesson about three pictures is none about two.
+        FrameBudget p;
+        p.configure(true, k240, kField, 5);
+        p.cost(5.0);
+        p.frame(calm(0), 0.0);
+        p.frame(heldUpAt(3), 0.0);
+        for (int i = 0; i < 10; ++i)
+            p.frame(calm(2, 6.0), 0.0);       // up to three
+        p.frame(heldUpAt(3), 0.0);            // failed
+        p.frame(heldUpAt(2), 0.0);            // and held up at two as well: one
+        int back = 1;
+        for (int i = 0; i < 10; ++i)
+            back = p.frame(calm(1, 6.0), 0.0);
+        check(back == 2 && p.roomAsked(3) == 2.0 && p.roomAsked(2) == 1.0,
+              "v3.14 raise: a failed raise to three does not ask more room of a raise to two");
+    }
+    {
+        // Another scene: what failed raises taught is forgotten when a picture's cost has changed by a tenth.
+        FrameBudget b;
+        b.configure(true, k240, kField, 5);
+        b.cost(5.0);
+        b.frame(calm(0), 0.0);
+        b.frame(heldUpAt(3), 0.0);
+        for (int i = 0; i < 10; ++i)
+            b.frame(calm(2, 6.0), 0.0);
+        b.frame(heldUpAt(3), 0.0);            // the first raise failed
+        for (int i = 0; i < 10; ++i)
+            b.frame(calm(2, 11.0), 0.0);
+        b.frame(heldUpAt(3), 0.0);            // the second
+        bool stays = true;
+        for (int i = 0; i < 30; ++i)
+            stays = b.frame(calm(2, 11.0), 0.0) == 2 && stays;
+        check(stays && b.roomAsked(3) == 4.0, "v3.14: two failed raises: four pictures' room is asked for, and 11 ms are not that");
+        for (int i = 0; i < 40; ++i)
+        {
+            b.cost(4.0); // a lighter scene: the smoothed cost comes down from 5 to 4
+            b.frame(calm(2, 11.0), 0.0);
+        }
+        check(b.roomAsked(3) == 1.0 && b.count() == 3,
+              "v3.14: a lighter scene (a picture costs a tenth less): one picture's room is asked for again, and the evidence raises the count");
+    }
+    {
+        // R4: nothing keeps pictures off beyond the measurements. At none, one measuring picture every tenth frame;
+        // when one is shown and leaves room, the next frame has its pictures.
+        FrameBudget b;
+        b.configure(true, k240, kField, 5);
+        b.cost(10.0);
+        check(b.frame(calm(0), 0.0) == 1, "v3.14: one picture a frame where one fits");
+        check(b.frame(heldUpAt(1), 0.0) == 0 && b.count() == 0, "v3.14: the game held up at one picture: none from the next frame on");
+        FrameBudget::Before lateOne = calm(1);
+        lateOne.late = true;
+        int measuring = 0, first = -1;
+        bool noneElse = true;
         for (int i = 0; i < 30; ++i)
         {
-            const int got = b.frame(calm(pictures), 4.0);
-            if (b.measuring() && firstMeasure < 0)
-                firstMeasure = i;
-            measuring += b.measuring() ? 1 : 0;
-            pictures = got;
+            const bool was = b.measuring();
+            const int got = b.frame(was ? lateOne : calm(0), 0.0);
+            if (b.measuring())
+            {
+                ++measuring;
+                first = first < 0 ? i : first;
+            }
+            else
+            {
+                noneElse = noneElse && got == 0;
+            }
         }
-        check(measuring == 3 && firstMeasure == 9 && pictures <= 1,
-              "v3.14 R4: while no picture is in time, one measuring picture every tenth frame and none else");
-        FrameBudget c;
-        c.configure(true, k240, kField, 5);
-        c.cost(5.0);
-        c.ready(30.0, 5.0);
-        int frames = 0, got = 0;
-        // From now on the pictures are ready 8 ms after the frame's end (the scene, or the graphics card, got free).
-        // The longest time lately comes down by a fiftieth a frame and with every measuring picture's report.
-        for (; frames < 200 && got < 1; ++frames)
-        {
-            got = c.frame(calm(c.measuring() ? 1 : 0), 4.0);
-            if (c.measuring())
-                got = 0;
-        }
-        check(frames < 200, "v3.14 R4: when pictures would be in time again they are started again, by the measurements alone");
+        check(measuring == 3 && first >= 0 && first < 10 && noneElse,
+              "v3.14 R4: while the measuring pictures come late: one every tenth frame and none else");
+        int frames = 0;
+        for (; frames < 12 && !b.measuring(); ++frames)
+            b.frame(calm(0), 0.0);
+        check(b.measuring() && frames <= 10, "v3.14 R4: then a measuring picture within ten frames");
+        check(b.frame(calm(1, 12.0), 0.0) == 1 && !b.measuring() && b.count() == 1,
+              "v3.14 R4: it was shown and left room for a picture: one a frame again from the next frame");
         // Held up in the frame before: the measuring picture waits for a frame in which the game was not.
         FrameBudget d;
         d.configure(true, k240, kField, 5);
@@ -690,39 +771,91 @@ int main()
             none = d.frame(slow, 0.0) == 0 && none;
         check(none && d.frame(calm(0), 0.0) == 1 && d.measuring(),
               "v3.14 R4: no measuring picture after a frame in which the game was held up; one in the first frame after");
+        // A picture costs less again: the next measuring picture that is shown brings the pictures back.
+        for (int i = 0; i < 200 && d.count() == 0; ++i)
+        {
+            d.cost(8.0);
+            d.frame(d.measuring() ? calm(1, 12.0) : calm(0), 0.0);
+        }
+        check(d.count() == 1, "v3.14 R4: when a picture costs less again, a measuring picture that is shown brings the pictures back");
     }
     {
-        // Trouble at a single picture: none, and the measuring picture's frame is the evidence for one again.
-        FrameBudget b;
-        b.configure(true, k240, kField, 5);
-        b.cost(10.0);
-        check(b.frame(calm(0), 0.0) == 1, "v3.14: one picture a frame where one fits");
-        FrameBudget::Before cut = calm(1);
-        cut.cutOff = true;
-        check(b.frame(cut, 0.0) == 0 && b.limit() == 0, "v3.14: trouble at one picture: none from the next frame on");
+        // A fixed 240 Hz display: the counts are the largest batches of its steps (five at every refresh, three at
+        // every second, two at every third; a single picture a frame would show fewer than the game).
+        FrameBudget f;
+        f.configure(false, k240, kField, 5);
+        f.cost(3.0);
+        check(f.frame(calm(0), 0.0) == 5 && f.step() == 1, "v3.14 fixed: every refresh to begin with");
+        check(f.frame(heldUpAt(5), 0.0) == 3 && f.step() == 2, "v3.14 fixed: the game held up: every second refresh (three a frame at most)");
+        check(f.frame(heldUpAt(3), 0.0) == 2 && f.step() == 3, "v3.14 fixed: again: every third (two)");
+        check(f.frame(heldUpAt(2), 0.0) == 0 && !f.on(), "v3.14 fixed: again: none");
         int frames = 0;
-        for (; frames < 12 && !b.measuring(); ++frames)
-            b.frame(calm(0), 0.0);
-        check(b.measuring() && frames <= 10, "v3.14: then a measuring picture within ten frames");
-        check(b.frame(calm(1, 12.0), 0.0) == 1 && !b.measuring() && b.limit() == 1,
-              "v3.14: its frame had no trouble and room for a picture: one a frame again");
-        bool one = true;
-        for (int i = 0; i < 12; ++i)
-            one = b.frame(calm(1, 12.0), 0.0) == 1 && one;
-        check(one && b.limit() == -1, "v3.14: and after ten such frames the limit is gone (one is all the device draws at that cost)");
+        for (; frames < 12 && !f.measuring(); ++frames)
+            f.frame(calm(0), 0.0);
+        check(f.measuring() && f.frame(calm(1, 12.0), 0.0) == 2 && f.step() == 3,
+              "v3.14 fixed: a measuring picture that was shown, with room: every third refresh again");
+        int got = 0;
+        for (int i = 0; i < 10; ++i)
+            got = f.frame(calm(2, 12.0), 0.0);
+        check(got == 3 && f.step() == 2, "v3.14 fixed: ten frames with room for one more: every second refresh");
+        for (int i = 0; i < 10; ++i)
+            got = f.frame(calm(3, 12.0), 0.0);
+        check(got == 5 && f.step() == 1, "v3.14 fixed: ten frames with room for two more: every refresh");
     }
     {
-        // Another display: the limit goes, the costs stay.
+        // Another display: decided afresh, the costs stay.
         FrameBudget b;
         b.configure(true, k240, kField, 5);
         b.cost(7.0);
         b.frame(calm(0), 0.0);
-        FrameBudget::Before cut = calm(2);
-        cut.cutOff = true;
-        b.frame(cut, 0.0);
+        b.frame(heldUpAt(2), 0.0);
         b.configure(false, k120, kField, 5);
-        check(b.limit() == -1 && b.frame(calm(0), 0.0) == 2 && b.step() == 2,
+        check(b.count() == -1 && b.frame(calm(0), 0.0) == 2 && b.step() == 2,
               "v3.14: another display: decided afresh from what a picture costs (a fixed 120 Hz display, 7 ms: every second refresh)");
+    }
+    {
+        // Steady (2026-11-16): a PC as measured in the light battle on 2026-11-15, on a following 240 Hz display. With
+        // n pictures a frame a picture is lost in a share of the frames, and the device has 20 ms less 5 ms a
+        // picture left. In the game the count then changed 14 times a second at 4X and twice a second at 1X.
+        struct Played { int changes = 0, last = 0, lostFrames = 0, atMost = 0, lateChanges = 0; };
+        const auto play = [&](const double share[4], bool late, int frames) {
+            FrameBudget b;
+            b.configure(true, k240, kField, 5);
+            b.cost(5.0);
+            Played played;
+            uint32_t seed = 12345u;
+            int count = b.frame(calm(0), 0.0);
+            for (int i = 0; i < frames; ++i)
+            {
+                seed = seed * 1664525u + 1013904223u;
+                const double roll = static_cast<double>(seed >> 8) / 16777216.0;
+                FrameBudget::Before before = calm(count, 20.0 - 5.0 * count);
+                const bool lost = count > 0 && roll < share[count];
+                (late ? before.late : before.cutOff) = lost;
+                const int next = b.frame(before, 0.0);
+                played.changes += next != count ? 1 : 0;
+                if (i >= frames / 2)
+                {
+                    played.lateChanges += next != count ? 1 : 0;
+                    played.lostFrames += lost ? 1 : 0;
+                    played.atMost = std::max(played.atMost, next);
+                }
+                count = next;
+            }
+            played.last = count;
+            return played;
+        };
+        const double at1x[4] = {0.0, 0.0, 0.0, 0.03}, at4x[4] = {0.0, 0.01, 0.10, 0.30};
+        const Played light = play(at1x, false, 1500), heavy = play(at4x, true, 1500);
+        char text[400];
+        std::snprintf(text, sizeof(text), "v3.14 steady, 1X (three a frame lose a picture in 3 %% of the frames): three a frame, "
+                      "the count changed %d times in 1500 frames (at most 4)", light.changes);
+        check(light.last == 3 && light.changes <= 4, text);
+        std::snprintf(text, sizeof(text), "v3.14 steady, 4X (a picture lost in 1, 10, 30 %% of the frames with one, two, three): "
+                      "the count changed %d times in 1500 frames (at most 20), %d times in the second half (at most 8), where "
+                      "it was two at most and %d frames lost a picture (at most 75, a tenth)",
+                      heavy.changes, heavy.lateChanges, heavy.lostFrames);
+        check(heavy.changes <= 20 && heavy.lateChanges <= 8 && heavy.atMost <= 2 && heavy.last >= 1 && heavy.lostFrames <= 75, text);
     }
 
     // Amendment v3.6: a frame's instant is known when the game has finished the frame, one field before the send.
@@ -762,82 +895,6 @@ int main()
         check(other.number == 5u && !other.finished && lost.number == 6u && next.number == 7u && sn.number == 7u &&
               sn.finished && sn.sameList,
               "frames are numbered in the order they are finished or sent, with or without a frame end");
-    }
-
-    // Amendment v3.8, change 3 (approved 2026-11-12): on the pictures' own device "did not fit" is a frame with a
-    // picture that was cut off (still being drawn when the next frame's pictures needed the device). The rate goes
-    // down one level when that happened in two separate moments, or in ten frames, of the last hundred; at the
-    // fewest pictures they pause and are tried again after the wait. Nothing foretold counts.
-    {
-        RateChoice choice;
-        choice.configure(false, 1000.0 / 240.0, kField, 5);    // a 240 Hz display: four levels
-        RateChoice::Frame fine;
-        fine.room = 12.0;
-        fine.spare = 14.0;
-        fine.reserve = 5.0;
-        fine.cost = 1.0;
-        RateChoice::Frame cut = fine;
-        cut.cutOff = true;
-        const auto feed = [&](const RateChoice::Frame &frame, int count) {
-            for (int i = 0; i < count; ++i)
-                choice.frame(frame);
-        };
-        for (int i = 0; i < 1000 && choice.level() < 2; ++i)
-            choice.frame(fine);
-        const bool atTwo = choice.level() == 2;
-        feed(fine, 30);
-        feed(cut, 3);                      // one moment, three frames long
-        feed(fine, 10);
-        const bool oneMoment = choice.level() == 2;
-        feed(cut, 1);                      // the second moment
-        check(atTwo && oneMoment && choice.level() == 1 && choice.on(),
-              "pictures cut off in one moment change nothing; in a second moment the rate goes down one level, not off");
-        feed(fine, 30);
-        feed(cut, 9);                      // one moment, nine frames long
-        const bool nine = choice.level() == 1;
-        feed(cut, 1);
-        check(nine && choice.level() == 0 && choice.on(),
-              "pictures cut off in ten frames of a hundred: down one level (nine in one moment: not yet)");
-        // At the fewest pictures: they pause, and are tried again after 1000 frames, then after twice that.
-        const auto offAndBack = [&]() {
-            feed(fine, 30);
-            feed(cut, 1);
-            feed(fine, 5);
-            const bool stillOn = choice.on();
-            feed(cut, 1);
-            if (!stillOn || choice.on())
-                return -1;
-            for (int i = 0; i < 5000; ++i)
-            {
-                choice.frame(cut);         // while they pause nothing is judged
-                if (choice.on())
-                    return i;
-            }
-            return -1;
-        };
-        const int first = offAndBack(), second = offAndBack();
-        check(first >= 990 && first <= 1000 && second >= 1990 && second <= 2000,
-              "at the fewest pictures, cut off in two moments: the pictures pause and are tried again after the wait, then twice that");
-    }
-    {
-        // Nothing foretold counts: frames whose last picture left the device late, with nothing cut off and the
-        // game not held up, do not bring the rate down.
-        RateChoice choice;
-        choice.configure(false, 1000.0 / 240.0, kField, 5);
-        RateChoice::Frame late;
-        late.room = -3.0;
-        late.spare = 14.0;
-        late.reserve = 5.0;
-        late.cost = 6.0;
-        bool down = false;
-        int before = choice.level();
-        for (int i = 0; i < 600; ++i)
-        {
-            choice.frame(late);
-            down = down || choice.level() < before;
-            before = choice.level();
-        }
-        check(!down && choice.on(), "pictures that ran to their end, however late, do not bring the rate down");
     }
 
     // (Amendment v3.7, change 4, the forecast for the pictures' own device: replaced by amendment v3.8, change 1,

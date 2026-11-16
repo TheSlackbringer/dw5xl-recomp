@@ -4533,6 +4533,12 @@ void PS2Runtime::run()
                 }
                 if (paced.fresh)
                 {
+                    // Issue 049 v3.14 (2026-11-16): fields went by without the window's turn (it was held up, measured
+                    // at 4X: turns of 60 ms while the graphics card had more pictures than it drew): their own pictures
+                    // were never shown. Counted as the game's own pictures held up (not across a load or a pause).
+                    if (timedOwn && lastShownField != ps2x::presentation::kNoField && paced.field > lastShownField + 1u &&
+                        paced.field - lastShownField <= 6u)
+                        dc::noteOwnLate(paced.field - lastShownField - 1u);
                     lastShownField = paced.field;
                     // The field period as the window sees it (issue 049 P2.5): the time between two announcements, smoothed.
                     const auto announced = SmoothClock::now();
@@ -4730,7 +4736,7 @@ void PS2Runtime::run()
             // Amendment v3.14: how long after the field after its own began a field's own picture is presented, for the time
             // line of the in-between pictures.
             if (liveFieldStartMs > 0.0 && shown.presented)
-                dc::noteLiveLag(dc::nowMs() - liveFieldStartMs);
+                dc::noteLiveLag(dc::nowMs() - liveFieldStartMs, fieldPeriodMs);
             // Issue 049, amendment v3.13: a wait for the graphics driver that ran into its limit in this turn. The
             // window has gone on by itself; here it is written down, with what is needed to find out why.
             noAnswers.clear();

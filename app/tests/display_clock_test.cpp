@@ -261,6 +261,41 @@ int main()
         withdraw();
         check(was && !published(grid), "a published display can be withdrawn");
     }
+    {
+        // Issue 049 v3.14 (2026-11-16): how long the window needs to present a field's own picture is the middle one
+        // of the last such times: one slow present does not move it, and when the times change it follows fully.
+        // (Measured 2026-11-15 at 4X: as a smoothed mean it went to 33 ms in two seconds of slow presents, and the
+        // time line then needed six seconds to come back: all that time every in-between picture was due after
+        // the game's own picture and was left out.)
+        for (int i = 0; i < 20; ++i)
+            noteLiveLag(3.0);
+        const double usual = liveLagMs();
+        noteLiveLag(80.0);
+        const double afterOne = liveLagMs();
+        for (int i = 0; i < 15; ++i)
+            noteLiveLag(9.0);
+        const double changed = liveLagMs();
+        noteLiveLag(150.0); // not a present at its time (a pause, a load): left out
+        noteLiveLag(-1.0);
+        check(std::fabs(usual - 3.0) < 1e-9 && std::fabs(afterOne - 3.0) < 1e-9 && std::fabs(changed - 9.0) < 1e-9 &&
+                  std::fabs(liveLagMs() - 9.0) < 1e-9,
+              "the time the window needs for a field's own picture: one slow present does not move it; fifteen at another time do, fully");
+    }
+    {
+        // Issue 049 v3.14 (2026-11-16): the game's own picture held up. A present more than a quarter field later
+        // than the usual time counts, and so does a field whose own picture was not shown at all.
+        const uint64_t before = ownLateCount();
+        for (int i = 0; i < 20; ++i)
+            noteLiveLag(3.0, 20.0);
+        noteLiveLag(6.0, 20.0); // a little late
+        const uint64_t little = ownLateCount() - before;
+        noteLiveLag(9.5, 20.0); // more than a quarter field (5 ms) later than the usual 3 ms
+        const uint64_t late = ownLateCount() - before;
+        noteLiveLag(9.5);       // no field length given: not judged
+        noteOwnLate(2u);        // two fields whose own pictures were not shown
+        check(little == 0u && late == 1u && ownLateCount() - before == 3u,
+              "the game's own picture held up: a present a quarter field later than usual counts, a little later does not; fields not shown count");
+    }
     std::printf("%s (%d failed)\n", failures ? "FAIL" : "PASS", failures);
     return failures ? 1 : 0;
 }

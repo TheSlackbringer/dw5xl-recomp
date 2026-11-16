@@ -169,10 +169,17 @@ namespace ps2x::display_clock
         double momentMs = 0.0;
     };
     // Issue 049, amendment v3.14: how long after the field after its own began the window presents a field's own
-    // picture (smoothed; the picture of the frame sent at a field's start is shown from the next field's start). The time line of the in-between pictures takes it as its head start on a display that follows
-    // the window, so that they lie evenly between the game's own pictures as these are really shown.
-    void noteLiveLag(double ms);
+    // picture (the picture of the frame sent at a field's start is shown from the next field's start): the middle
+    // one of the last fifteen such times, so that one slow present does not move it. The time line of the
+    // in-between pictures takes it as its head start on a display that follows the window, so that they lie
+    // evenly between the game's own pictures as these are really shown.
+    // A present more than a quarter field later than that usual time, and a field whose own picture the window
+    // did not show at all, is the game's own picture held up: counted, for the code that decides how many
+    // in-between pictures a frame gets (`fieldMs`: the length of a field; 0: nothing is counted).
+    void noteLiveLag(double ms, double fieldMs = 0.0);
     double liveLagMs();
+    void noteOwnLate(uint64_t pictures);
+    uint64_t ownLateCount();
     void announce(uint64_t tag, const Timed &timed);
     bool take(uint64_t tag, Timed &out);
     // Announced pictures for an instant at or after `atMs` are void (the time line moved on to a newer frame).

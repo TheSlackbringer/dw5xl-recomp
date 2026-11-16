@@ -378,17 +378,40 @@ namespace ps2x::display_clock
     // Issue 049, amendment v3.14 (see the header).
     namespace
     {
+        // The middle one of the last presents' times (2026-11-16; until then a smoothed mean, which a second of slow
+        // presents at 4X took to 33 ms where the usual time was 3).
+        constexpr size_t kLiveLags = 15u;
+        std::deque<double> g_liveLags;
         double g_liveLagMs = 0.0;
-        bool g_haveLiveLag = false;
+        uint64_t g_ownLate = 0u;
     }
 
-    void noteLiveLag(double ms)
+    void noteLiveLag(double ms, double fieldMs)
     {
         if (!(ms >= 0.0) || ms > 100.0)
             return; // not a present of a field's own picture at its time (a pause, a load)
         std::lock_guard<std::mutex> lock(g_mutex);
-        g_liveLagMs = g_haveLiveLag ? g_liveLagMs + (ms - g_liveLagMs) * 0.05 : ms;
-        g_haveLiveLag = true;
+        // Held up: more than a quarter field later than usual (the usual time known from eight presents on).
+        if (fieldMs > 0.0 && g_liveLags.size() >= 8u && ms > g_liveLagMs + fieldMs / 4.0)
+            ++g_ownLate;
+        g_liveLags.push_back(ms);
+        while (g_liveLags.size() > kLiveLags)
+            g_liveLags.pop_front();
+        std::vector<double> sorted(g_liveLags.begin(), g_liveLags.end());
+        std::nth_element(sorted.begin(), sorted.begin() + static_cast<std::ptrdiff_t>(sorted.size() / 2u), sorted.end());
+        g_liveLagMs = sorted[sorted.size() / 2u];
+    }
+
+    void noteOwnLate(uint64_t pictures)
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        g_ownLate += pictures;
+    }
+
+    uint64_t ownLateCount()
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        return g_ownLate;
     }
 
     double liveLagMs()

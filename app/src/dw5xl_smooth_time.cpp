@@ -110,176 +110,52 @@ namespace dw5xl::smooth
         }
     }
 
-    void RateChoice::configure(bool follows, double displayPeriod, double fieldPeriod, int mostPerFrame)
-    {
-        const int most = mostPerFrame < 1 ? 1 : mostPerFrame;
-        if (m_configured && follows == m_follows && std::fabs(displayPeriod - m_displayPeriod) < 1e-6 &&
-            std::fabs(fieldPeriod - m_fieldPeriod) < 1e-6 && most == m_most)
-            return;
-        m_configured = true;
-        m_follows = follows;
-        m_displayPeriod = displayPeriod;
-        m_fieldPeriod = fieldPeriod;
-        m_most = most;
-        if (follows)
-        {
-            // One to `most` pictures per frame, not faster than the display's top rate.
-            int top = most;
-            while (top > 1 && displayPeriod > 0.0 && fieldPeriod / static_cast<double>(top) < displayPeriod - kEps)
-                --top;
-            m_levels = top;
-        }
-        else
-        {
-            // Steps from the largest that still shows the game's own rate down to every refresh; no more pictures
-            // per frame than `most` (rounded up: a frame's share of the refreshes is not a whole number).
-            const double perFrame = displayPeriod > 0.0 ? fieldPeriod / displayPeriod : 1.0;
-            int largest = static_cast<int>(std::floor(perFrame + kEps));
-            if (largest < 1)
-                largest = 1;
-            int smallest = 1;
-            while (smallest < largest && std::ceil(perFrame / static_cast<double>(smallest) - kEps) > static_cast<double>(most))
-                ++smallest;
-            m_levels = largest - smallest + 1;
-        }
-        m_level = 0;
-        m_count = 0;
-        m_frames.clear();
-        m_notBefore.assign(static_cast<size_t>(m_levels) + 1u, 0);
-        m_wait.assign(static_cast<size_t>(m_levels) + 1u, kFirstWait);
-    }
-
-    int RateChoice::step() const
-    {
-        if (m_follows || m_level < 0)
-            return 1;
-        const double perFrame = m_displayPeriod > 0.0 ? m_fieldPeriod / m_displayPeriod : 1.0;
-        int largest = static_cast<int>(std::floor(perFrame + kEps));
-        if (largest < 1)
-            largest = 1;
-        return largest - m_level;
-    }
-
-    int RateChoice::perFrame() const { return m_follows && m_level >= 0 ? m_level + 1 : 1; }
-
-    double RateChoice::picturesPerFrame(int level) const
-    {
-        if (level < 0)
-            return 0.0;
-        if (m_follows)
-            return static_cast<double>(level + 1);
-        const double perFrame = m_displayPeriod > 0.0 ? m_fieldPeriod / m_displayPeriod : 1.0;
-        int largest = static_cast<int>(std::floor(perFrame + kEps));
-        if (largest < 1)
-            largest = 1;
-        return perFrame / static_cast<double>(largest - level);
-    }
-
-    int RateChoice::largestBatch(int level) const
-    {
-        return level < 0 ? 0 : static_cast<int>(std::ceil(picturesPerFrame(level) - kEps));
-    }
-
-    void RateChoice::changed()
-    {
-        m_frames.clear();
-        m_settle = kSettle;
-        m_leastRoom = 1e18;
-        m_leastSpare = 1e18;
-    }
-
-    void RateChoice::frame(const Frame &frame)
-    {
-        if (!m_configured)
-            return;
-        ++m_count;
-        if (m_level < 0)
-        {
-            // Off: the fewest pictures are tried again when their wait is over.
-            if (m_count >= m_notBefore[0])
-            {
-                m_level = 0;
-                changed();
-            }
-            return;
-        }
-        if (m_settle > 0)
-        {
-            --m_settle;
-            return;
-        }
-        m_frames.push_back(frame);
-        while (m_frames.size() > static_cast<size_t>(kWindow))
-            m_frames.pop_front();
-
-        m_leastRoom = std::min(m_leastRoom, frame.room);
-        m_leastSpare = std::min(m_leastSpare, frame.spare);
-
-        // Down: the game was held up, or pictures were cut off (v3.8), repeatedly in the last frames.
-        int heldUp = 0, moments = 0;
-        bool before = false;
-        for (const Frame &f : m_frames)
-        {
-            const bool trouble = f.heldUp || f.cutOff;
-            heldUp += trouble ? 1 : 0;
-            moments += trouble && !before ? 1 : 0;
-            before = trouble;
-        }
-        if (moments >= kHeldUpMoments || heldUp >= kHeldUpFrames)
-        {
-            const size_t failed = static_cast<size_t>(m_level);
-            m_notBefore[failed] = m_count + m_wait[failed];
-            m_wait[failed] = m_wait[failed] * 2 > kLongestWait ? kLongestWait : m_wait[failed] * 2;
-            --m_level; // below the fewest: off
-            changed();
-            return;
-        }
-
-        // Up: a full window without any of that, the next level's wait over, and room before the field's start
-        // in the tightest frame since this level began for the pictures the next level adds to a frame's largest batch.
-        if (m_level + 1 >= m_levels || m_frames.size() < static_cast<size_t>(kWindow) || heldUp != 0 ||
-            m_count < m_notBefore[static_cast<size_t>(m_level) + 1u])
-            return;
-        const int more = largestBatch(m_level + 1) - largestBatch(m_level);
-        if (more > 0)
-        {
-            std::vector<double> costs;
-            for (const Frame &f : m_frames)
-            {
-                if (f.cost > 0.0)
-                    costs.push_back(f.cost);
-            }
-            if (costs.empty())
-                return; // what a picture costs is not known yet
-            std::nth_element(costs.begin(), costs.begin() + static_cast<std::ptrdiff_t>(costs.size() / 2u), costs.end());
-            if (m_leastRoom - static_cast<double>(more) * costs[costs.size() / 2u] < 0.0)
-                return;
-        }
-        ++m_level;
-        changed();
-    }
-
     void FrameBudget::configure(bool follows, double displayPeriod, double fieldPeriod, int most)
     {
         most = most < 1 ? 1 : most;
         if (m_configured && follows == m_follows && std::fabs(displayPeriod - m_displayPeriod) < 1e-6 &&
             std::fabs(fieldPeriod - m_fieldPeriod) < 1e-6 && most == m_most)
             return;
-        // Another display or another limit of the caller's: what a picture costs is still true; what trouble
-        // taught is not.
+        // Another display or another limit of the caller's: what a picture costs is still true; the count is
+        // decided afresh.
         m_configured = true;
         m_follows = follows;
         m_displayPeriod = displayPeriod;
         m_fieldPeriod = fieldPeriod;
         m_most = most;
-        m_limit = -1;
-        m_factor = 1.0;
+        m_count = -1;
+        m_why = Why::None;
+        m_factors.assign(static_cast<size_t>(most) + 2u, 1.0);
         m_raised = false;
-        m_rooms.clear();
+        m_meanAtLesson = 0.0;
+        m_heldUp = false;
+        changed();
         m_sinceMeasure = 0;
         m_pictures = 0;
         m_step = 1;
         m_measuring = false;
+    }
+
+    const char *FrameBudget::name(Why why)
+    {
+        switch (why)
+        {
+        case Why::First: return "first";
+        case Why::HeldUp: return "game-held-up";
+        case Why::OwnLate: return "own-picture-late";
+        case Why::Lost: return "pictures-lost";
+        case Why::Cost: return "cost";
+        case Why::Evidence: return "evidence";
+        default: return "none";
+        }
+    }
+
+    void FrameBudget::changed()
+    {
+        ++m_turn;
+        m_recent.clear();
+        m_lost = 0;
+        m_evidence.clear();
     }
 
     void FrameBudget::cost(double ms)
@@ -292,9 +168,14 @@ namespace dw5xl::smooth
 
     void FrameBudget::ready(double firstMs, double eachMs)
     {
-        m_readyFirst = std::max(m_readyFirst, firstMs);
+        // The longest lately: each measurement brings the one before down a little. What is not measured (the
+        // time between two pictures, while a frame has one) stays as it was.
+        m_readyFirst = m_readyFirst < 0.0 ? firstMs : std::max(firstMs, m_readyFirst * kDecay);
         if (eachMs >= 0.0)
-            m_readyEach = std::max(m_readyEach, eachMs);
+        {
+            m_readyEach = std::max(eachMs, m_readyEach * kDecay);
+            m_eachMean = m_eachMean > 0.0 ? m_eachMean + (eachMs - m_eachMean) * 0.1 : eachMs;
+        }
     }
 
     int FrameBudget::largestStep() const
@@ -327,16 +208,67 @@ namespace dw5xl::smooth
 
     int FrameBudget::mostPictures() const { return m_configured ? byDisplay() : 0; }
 
-    // Whether each of a frame's pictures can be handed to the window before its instant, by the longest times
-    // lately. Following display: `pictures` evenly between two of the game's own. Fixed rate: every step-th refresh,
-    // the first taken at the start of the frame's stretch (it is there or later).
-    bool FrameBudget::inTime(int pictures, int step, double untilLine) const
+    // What the display's rate asks for and the device draws in its share of a game frame, by the highest cost lately.
+    int FrameBudget::byCost() const
     {
-        if (m_readyFirst < 0.0)
+        int pictures = byDisplay();
+        if (m_high > 0.0)
+            pictures = std::min(pictures, static_cast<int>(std::floor(kShare * m_fieldPeriod / m_high + kEps)));
+        return pictures;
+    }
+
+    // A count the time line can be asked for: on a display that follows, any up to its top; on a fixed-rate one
+    // the largest batch of a step (none when even the largest step that shows the game's rate needs more).
+    int FrameBudget::settle(int count) const
+    {
+        count = std::min(count, byDisplay());
+        if (count <= 0)
+            return 0;
+        if (m_follows)
+            return count;
+        for (int step = 1, largest = largestStep(); step <= largest; ++step)
+        {
+            if (batch(step) <= count)
+                return batch(step);
+        }
+        return 0;
+    }
+
+    int FrameBudget::stepOf(int count) const
+    {
+        const int largest = largestStep();
+        if (m_follows)
+            return 1;
+        for (int step = 1; step <= largest; ++step)
+        {
+            if (batch(step) <= count)
+                return step;
+        }
+        return largest;
+    }
+
+    // The next count above `count` (`count` itself: there is none).
+    int FrameBudget::above(int count) const
+    {
+        for (int more = count + 1, top = byDisplay(); more <= top; ++more)
+        {
+            if (settle(more) > count)
+                return settle(more);
+        }
+        return count;
+    }
+
+    // Whether each of a frame's pictures can be handed to the window before its instant, when the first is ready
+    // `first` ms after the frame's end and each further one `each` ms later. Following display: `pictures` evenly
+    // between two of the game's own. Fixed rate: every step-th refresh, the first taken at the start of the
+    // frame's stretch (it is there or later).
+    bool FrameBudget::inTime(int pictures, int step, double untilLine, double first, double each) const
+    {
+        if (first < 0.0)
             return true; // not known yet
         for (int i = 1; i <= pictures; ++i)
         {
-            const double readyAt = m_readyFirst + static_cast<double>(i - 1) * m_readyEach;
+            const double readyAt = first + static_cast<double>(i - 1) * each;
             const double due = m_follows ? untilLine + m_fieldPeriod * static_cast<double>(i) / static_cast<double>(pictures + 1)
                                          : untilLine + static_cast<double>(i - 1) * static_cast<double>(step) * m_displayPeriod;
             if (readyAt > due + kEps)
@@ -345,8 +277,99 @@ namespace dw5xl::smooth
         return true;
     }
 
-    int FrameBudget::frame(const Before &before, double untilLine)
+    // The first decision: the most of `count` that are each in time, by the longest times lately.
+    int FrameBudget::firstFit(int count, double untilLine) const
     {
+        if (m_follows)
+        {
+            while (count > 0 && !inTime(count, 1, untilLine, m_readyFirst, m_readyEach))
+                --count;
+            return count;
+        }
+        const int largest = largestStep();
+        int step = 1;
+        while (step <= largest && (batch(step) > count || !inTime(batch(step), step, untilLine, m_readyFirst, m_readyEach)))
+            ++step;
+        return step <= largest ? batch(step) : 0;
+    }
+
+    void FrameBudget::lower(Why why)
+    {
+        if (m_raised)
+        {
+            // The raise failed: twice the room the next time this count is tried.
+            double &factor = m_factors[static_cast<size_t>(m_count)];
+            factor = std::min(factor * 2.0, kMostRoom);
+            m_meanAtLesson = m_mean;
+        }
+        m_raised = false;
+        m_count = settle(m_count - 1);
+        m_why = why;
+        changed();
+    }
+
+    void FrameBudget::verdict(const Before &before)
+    {
+        m_heldUp = m_heldUp || before.heldUp || before.ownLate;
+        if (!m_configured || m_count < 0 || before.started <= 0)
+            return; // nothing decided yet, or a frame without pictures: it tells nothing of them
+        if (before.turn >= 0 && before.turn != m_turn)
+            return; // decided under another count
+        if (before.ownLate)
+        {
+            // Not a frame: the game's own picture came late while this count's pictures were being drawn.
+            m_evidence.clear();
+            if (m_count > 0)
+                lower(Why::OwnLate);
+            return;
+        }
+        const bool lost = before.cutOff || before.late;
+        if (m_count == 0)
+        {
+            // A measuring picture's frame: shown, and the game not held up: the evidence for the fewest pictures.
+            m_evidence.clear();
+            if (!lost && !before.heldUp)
+                m_evidence.push_back(Evidence{before.room, before.readyFirst, before.readyEach});
+            return;
+        }
+        m_recent.push_back(lost);
+        m_lost += lost ? 1 : 0;
+        while (m_recent.size() > static_cast<size_t>(kLostOf))
+        {
+            m_lost -= m_recent.front() ? 1 : 0;
+            m_recent.pop_front();
+        }
+        if (before.heldUp)
+        {
+            lower(Why::HeldUp);
+            return;
+        }
+        if (m_lost >= kLost)
+        {
+            lower(Why::Lost);
+            return;
+        }
+        if (lost)
+        {
+            m_evidence.clear();
+        }
+        else
+        {
+            m_evidence.push_back(Evidence{before.room, before.readyFirst, before.readyEach});
+            while (m_evidence.size() > static_cast<size_t>(kEvidence))
+                m_evidence.pop_front();
+        }
+        if (m_raised && m_recent.size() >= static_cast<size_t>(kLostOf))
+        {
+            m_raised = false; // the raise held
+            m_factors[static_cast<size_t>(m_count)] = 1.0;
+        }
+    }
+
+    int FrameBudget::decide(double untilLine)
+    {
+        const bool heldUp = m_heldUp;
+        m_heldUp = false;
         m_measuring = false;
         m_step = 1;
         if (!m_configured)
@@ -355,92 +378,85 @@ namespace dw5xl::smooth
             return 0;
         }
         m_high = std::max(m_mean, m_high * kDecay);
-        if (m_readyFirst >= 0.0)
-        {
-            m_readyFirst *= kDecay;
-            m_readyEach *= kDecay;
-        }
 
-        // Another scene: what trouble taught no longer holds.
-        if (m_limit >= 0 && m_mean > 0.0 && m_meanAtLimit > 0.0 &&
-            (m_mean < m_meanAtLimit * kChanged || m_mean > m_meanAtLimit / kChanged))
+        // Another scene: what failed raises taught no longer holds.
+        if (m_mean > 0.0 && m_meanAtLesson > 0.0 && (m_mean < m_meanAtLesson * kChanged || m_mean > m_meanAtLesson / kChanged))
         {
-            m_limit = -1;
-            m_factor = 1.0;
+            std::fill(m_factors.begin(), m_factors.end(), 1.0);
             m_raised = false;
-            m_rooms.clear();
+            m_meanAtLesson = 0.0;
         }
 
-        // What the display's rate and the device allow without any limit from trouble.
-        int pictures = byDisplay();
-        if (m_high > 0.0)
-            pictures = std::min(pictures, static_cast<int>(std::floor(kShare * m_fieldPeriod / m_high + kEps)));
-
-        const bool trouble = (before.heldUp || before.cutOff) && before.started > 0;
-        if (trouble)
+        const int fits = settle(byCost());
+        if (m_count < 0)
         {
-            // One fewer than the frame started, from this frame on. A raise that made it: twice the room next time.
-            if (m_raised)
-                m_factor = std::min(m_factor * 2.0, kMostRoom);
-            m_limit = before.started - 1;
-            m_meanAtLimit = m_mean;
+            m_count = firstFit(fits, untilLine);
+            m_why = Why::First;
             m_raised = false;
-            m_rooms.clear();
+            changed();
         }
-        else if (m_limit >= 0 && before.started == std::max(m_limit, 1))
+        else if (fits < m_count)
         {
-            // A frame at the limit without trouble: evidence. (At no pictures at all: the measuring picture's frame.)
-            m_rooms.push_back(before.room);
-            while (m_rooms.size() > static_cast<size_t>(kEvidence))
-                m_rooms.pop_front();
-            const bool enough = m_limit == 0 || m_rooms.size() >= static_cast<size_t>(kEvidence);
-            if (enough && m_raised)
-            {
-                m_raised = false; // the raise held
-                m_factor = 1.0;
-            }
-            if (enough && !m_raised && m_limit < pictures && m_high > 0.0 &&
-                *std::min_element(m_rooms.begin(), m_rooms.end()) >= m_factor * m_high)
-            {
-                ++m_limit;
-                m_meanAtLimit = m_mean;
-                m_raised = true;
-                m_rooms.clear();
-            }
-        }
-        if (m_limit >= 0 && m_limit >= pictures && !m_raised)
-        {
-            m_limit = -1; // the limit is no limit any more (a raise first has to hold its frames)
-            m_rooms.clear();
-        }
-        if (m_limit >= 0)
-            pictures = std::min(pictures, m_limit);
-
-        // The time line's terms, and each picture in time for its instant.
-        if (m_follows)
-        {
-            while (pictures > 0 && !inTime(pictures, 1, untilLine))
-                --pictures;
+            m_count = fits;
+            m_why = Why::Cost;
+            m_raised = false;
+            changed();
         }
         else
         {
-            int step = 1;
-            const int largest = largestStep();
-            while (step <= largest && (batch(step) > pictures || !inTime(batch(step), step, untilLine)))
-                ++step;
-            pictures = step <= largest ? batch(step) : 0;
-            m_step = step <= largest ? step : largest;
+            // One more, on evidence.
+            const int next = above(m_count);
+            const size_t frames = m_count == 0 ? 1u : static_cast<size_t>(kEvidence);
+            if (next > m_count && next <= fits && m_evidence.size() >= frames && m_high > 0.0)
+            {
+                // The pictures the higher count adds to the frames the evidence is of (a measuring picture's frame had one).
+                const int adds = m_count == 0 ? std::max(1, next - 1) : next - m_count;
+                // The middle one of those frames: its room, and when its pictures were ready (of two middle ones the
+                // tighter and the later). Where the frames had one picture, the time between two is the usual one
+                // known. A further picture needs that time, or its work on the device where that is more.
+                std::vector<double> rooms, firsts, eachs;
+                for (const Evidence &e : m_evidence)
+                {
+                    rooms.push_back(e.room);
+                    if (e.first >= 0.0)
+                        firsts.push_back(e.first);
+                    if (e.each >= 0.0)
+                        eachs.push_back(e.each);
+                }
+                const auto middle = [](std::vector<double> &values, bool larger) {
+                    std::sort(values.begin(), values.end());
+                    return values[larger ? values.size() / 2u : (values.size() - 1u) / 2u];
+                };
+                const double room = middle(rooms, false);
+                const double first = firsts.empty() ? -1.0 : middle(firsts, true);
+                const double each = eachs.empty() ? m_eachMean : middle(eachs, true);
+                const double needs = std::max(m_high, each);
+                // A measuring picture that was shown was in time: nothing is foretold from older pictures.
+                if (room >= roomAsked(next) * needs * static_cast<double>(adds) &&
+                    (m_count == 0 || inTime(next, stepOf(next), untilLine, first, std::max(each, 0.0))))
+                {
+                    m_count = next;
+                    m_why = Why::Evidence;
+                    m_raised = true;
+                    changed();
+                }
+            }
+            if (m_count == 0)
+                m_evidence.clear(); // a measuring picture's frame is evidence for the decision after it only
         }
 
+        int pictures = m_count;
+        if (!m_follows && pictures > 0)
+            m_step = stepOf(pictures);
         if (pictures > 0)
         {
             m_sinceMeasure = 0;
         }
         else if (byDisplay() > 0)
         {
-            // None fits, so nothing would be measured: one measuring picture every kEvidence-th frame, unless the
-            // game was held up in the frame before.
-            if (++m_sinceMeasure >= kEvidence && !before.heldUp)
+            // None: nothing would be measured. One measuring picture every kEvidence-th frame, unless the game was
+            // held up in the frame before.
+            if (++m_sinceMeasure >= kEvidence && !heldUp)
             {
                 m_sinceMeasure = 0;
                 m_measuring = true;
