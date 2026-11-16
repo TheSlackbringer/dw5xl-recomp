@@ -917,6 +917,334 @@ int main()
         check(!fieldClockBroke(3600u, 1000.0, 3601u, 1500.0, 0.0), "without a field length nothing is judged");
     }
 
+    {
+        // Amendment v3.15 (approved 2026-11-16): the head start the time line is asked for. The game's own picture
+        // has its place on the line like every other picture, so the line stands where the pictures need it, and
+        // never more than one game frame behind (criterion 7e.2).
+        check(std::fabs(headStartFor(true, 6.0, 1.5, kField, 0.0) - 6.0) < 1e-9,
+              "a display that follows: the in-between pictures need 6 ms: the line takes 6 ms (the game's own picture is held for it)");
+        check(std::fabs(headStartFor(true, -8.0, 1.5, kField, 0.0) - 1.5) < 1e-9,
+              "a display that follows: the pictures are ready early: the line stays at the earliest the game's own picture can be shown (nothing is held)");
+        check(std::fabs(headStartFor(true, 30.0, 1.5, kField, 1000.0 / 240.0) - kField) < 1e-9 && std::fabs(headStartFor(false, 30.0, 1.5, kField, 1000.0 / 240.0) - (kField - 1000.0 / 240.0)) < 1e-9 &&
+                  std::fabs(headStartFor(true, 1e9, 1.5, kField, 0.0) - kField) < 1e-9,
+              "whatever the pictures need, the head start is never more than one game frame; on a fixed-rate display one refresh less (the game's own picture is shown by the refresh at or after its place)");
+        check(std::fabs(headStartFor(true, 8.0, 25.0, kField, 0.0) - kField) < 1e-9,
+              "the limit holds when the window itself is slower than a game frame");
+        check(std::fabs(headStartFor(false, 6.0, 1.5, kField, 1000.0 / 240.0) - 6.0) < 1e-9,
+              "a fixed-rate display: the pictures need 6 ms: the line takes 6 ms (it no longer has to stay ahead of the game's own pictures)");
+        check(std::fabs(headStartFor(false, -8.0, 1.5, kField, 1000.0 / 240.0) + 8.0) < 1e-9,
+              "a fixed-rate display: the pictures are ready early: the line runs ahead of the game's own pictures, as before");
+    }
+
+    {
+        // Amendment v3.15: the time line follows what the count in force needed. What a higher count needed says
+        // nothing of a lower one: a count that was tried and taken back does not move the line. (Measured
+        // 2026-11-16 at 4X: three a frame after a load asked for the limit, and the line took seconds to come back
+        // although the count had long been lowered.)
+        HeadStartMeter meter;
+        double ms = 1000.0;
+        const auto feed = [&](uint32_t from, uint32_t to, double need, int count) {
+            for (uint32_t frame = from; frame <= to; ++frame, ms += 20.0)
+                meter.add(ms, frame, 2.0, 2.0 - need, count);
+        };
+        feed(1u, 3u, 14.0, 3);   // three a frame: 12 ms late
+        feed(4u, 9u, 3.0, 2);    // lowered to two: they need 3 ms
+        feed(10u, 12u, 14.0, 3); // three tried again: late again
+        feed(13u, 30u, 3.0, 2);  // and taken back
+        double at3 = 0.0, at2 = 0.0, at1 = 0.0;
+        const bool have3 = meter.wantedAt(3, at3), have2 = meter.wantedAt(2, at2), have1 = meter.wantedAt(1, at1);
+        check(have3 && std::fabs(at3 - 14.0) < 1e-9 && std::fabs(meter.wanted() - 14.0) < 1e-9,
+              "the measure at three a frame: what three a frame needed in two separate moments (14 ms)");
+        check(have2 && std::fabs(at2 - 3.0) < 1e-9,
+              "the measure at two a frame: what two a frame needed (3 ms); what three needed does not count");
+        check(!have1, "no frame was decided at one a frame or fewer: nothing is asked at that count");
+        meter.add(ms, 31u, 2.0, 7.0, 1); // a measuring picture at none: ready 7 ms early, it needs -5
+        const bool have1now = meter.wantedAt(1, at1);
+        check(have1now && std::fabs(at1 + 5.0) < 1e-9 && meter.wantedAt(2, at2) && std::fabs(at2 - 3.0) < 1e-9,
+              "one picture a frame is measured by itself; a higher count's measure counts the lower counts' frames too");
+    }
+    {
+        // "Frames in a row are one moment" is read by the frames' numbers: two frames with unmeasured frames
+        // between them are two moments, also when only some frames count (wantedAt).
+        HeadStartMeter meter;
+        double ms = 1000.0;
+        for (uint32_t frame = 1u; frame <= 40u; ++frame, ms += 20.0)
+        {
+            const bool tight = frame == 5u || frame == 25u;       // two separate frames at one a frame need 9 ms
+            const bool one = tight || (frame >= 26u && frame <= 35u); // ten more frames at one a frame need -4
+            meter.add(ms, frame, 2.0, tight ? -7.0 : 6.0, one ? 1 : 2); // the rest are decided at two and need -4
+        }
+        double at1 = 0.0;
+        check(meter.wantedAt(1, at1) && std::fabs(at1 - 9.0) < 1e-9,
+              "two frames far apart are two moments, also when the frames between them do not count");
+    }
+
+    {
+        // Amendment v3.15, step 5: one hiccup takes one picture away, not two or three. After the count was lowered,
+        // the game's own pictures coming late count as lost pictures do (five of the last fifty frames) until one
+        // frame at the new count has gone by clean. (Measured 2026-11-16 at 4X: the game's own pictures came late
+        // in a row while the graphics card worked off what the higher count had left; each took a picture away,
+        // and the count was at none for 10 to 20 frames.)
+        FrameBudget o;
+        o.configure(true, k240, kField, 5);
+        o.cost(5.0);
+        o.frame(calm(0), 0.0); // three
+        FrameBudget::Before ownLate;
+        ownLate.started = 3;
+        ownLate.ownLate = true;
+        const int first = o.frame(ownLate, 0.0); // the game's own picture late: two, at once
+        ownLate.started = 2;
+        int after = first;
+        for (int i = 0; i < 3; ++i)
+            after = o.frame(ownLate, 0.0); // and late again in the next three frames
+        check(first == 2 && after == 2,
+              "v3.15 trouble: after the count was lowered, the game's own pictures late in a row do not lower it again at once");
+        o.frame(ownLate, 0.0);
+        const int fifth = o.frame(ownLate, 0.0);
+        check(fifth == 1 && o.why() == FrameBudget::Why::Lost,
+              "v3.15 trouble: five such moments at the new count: one fewer, as for lost pictures");
+        // One clean frame at the new count: the hiccup is over, and trouble counts at once again.
+        FrameBudget c;
+        c.configure(true, k240, kField, 5);
+        c.cost(5.0);
+        c.frame(calm(0), 0.0);
+        ownLate.started = 3;
+        c.frame(ownLate, 0.0);                    // two
+        ownLate.started = 2;
+        c.frame(ownLate, 0.0);                    // still the hiccup
+        const int clean = c.frame(calm(2), 0.0);  // a frame at two without trouble: the hiccup is not over with it
+        const int still = c.frame(ownLate, 0.0);  // the game's own pictures are still late: counted, not at once
+        c.ownInTime();                            // one of the game's own pictures in time again: the hiccup is over
+        const int again = c.frame(ownLate, 0.0);  // new trouble: at once
+        check(clean == 2 && still == 2 && again == 1 && c.why() == FrameBudget::Why::OwnLate,
+              "v3.16 trouble: the hiccup is over when one of the game's own pictures is in time again, not after one clean frame; then trouble counts at once again");
+        // The game itself held up is never waited on: at once, also right after a lowering.
+        FrameBudget g;
+        g.configure(true, k240, kField, 5);
+        g.cost(5.0);
+        g.frame(calm(0), 0.0);
+        ownLate.started = 3;
+        g.frame(ownLate, 0.0);                    // two
+        check(g.frame(heldUpAt(2), 0.0) == 1 && g.why() == FrameBudget::Why::HeldUp,
+              "v3.15 trouble: the game held up right after a lowering: one fewer at once, as always");
+    }
+    {
+        // Amendment v3.15, step 5: "another scene" is read from a picture's cost over the last second, not from the
+        // last pictures. (Measured 2026-11-16 at 4X: the cost went between 2.7 and 3.5 ms, so what a failed raise
+        // had taught was forgotten within a second: two a frame was tried six times in nine seconds.)
+        FrameBudget b;
+        b.configure(true, k240, kField, 5);
+        for (int i = 0; i < 60; ++i)
+            b.cost(3.0);                       // a second of pictures at 3 ms
+        b.frame(calm(0), 0.0);                 // three
+        b.frame(heldUpAt(3), 0.0);             // two
+        for (int i = 0; i < 10; ++i)
+        {
+            b.cost(3.0);
+            b.frame(calm(2, 6.0), 0.0);        // up to three on evidence
+        }
+        const int raised = b.count();
+        b.frame(heldUpAt(3), 0.0);             // the raise failed: twice the room is asked of the next one
+        const double asked = b.roomAsked(3);
+        bool kept = true;
+        for (int i = 0; i < 150; ++i)
+        {
+            b.cost((i / 25) % 2 == 0 ? 3.5 : 2.7); // half a second at 3.5 ms, half a second at 2.7 ms, and so on
+            b.frame(calm(2, 2.0), 0.0);            // (no room for a third: only the lesson is looked at)
+            kept = b.roomAsked(3) == 2.0 && kept;
+        }
+        check(raised == 3 && asked == 2.0 && kept,
+              "v3.15: a cost that wavers within a second does not make a failed raise forgotten");
+        for (int i = 0; i < 60; ++i)
+        {
+            b.cost(4.0);                       // a second at a third more: another scene
+            b.frame(calm(2, 2.0), 0.0);
+        }
+        check(b.roomAsked(3) == 1.0, "v3.15: a picture's cost a third higher over a second: another scene, the lesson is forgotten");
+    }
+
+    {
+        // Amendment v3.16 (approved 2026-11-16): the count is only as high as the graphics card has time for: nine
+        // tenths of a game frame, less the card's time for the game's own drawing, divided by its time for an
+        // in-between picture.
+        const auto card = [](FrameBudget &b, double own, double picture, int times) {
+            for (int i = 0; i < times; ++i)
+            {
+                b.cardOwn(own);
+                b.cardPicture(picture);
+            }
+        };
+        FrameBudget light;
+        light.configure(true, k240, kField, 5);
+        light.cost(3.0);
+        card(light, 4.5, 4.6, 20); // the light parts of the test battle at 4X
+        check(light.frame(calm(0), 0.0) == 2,
+              "v3.16 card: the game's own drawing 4.5 ms and a picture 4.6 ms: two in-between pictures a frame, not three (13.7 ms of 18, not 18.3)");
+        // The scene gets heavier: fewer at once, before pictures are lost.
+        card(light, 6.5, 7.2, 30);
+        check(light.frame(calm(2), 0.0) == 1 && light.why() == FrameBudget::Why::Card,
+              "v3.16 card: a heavier scene (6.5 ms and 7.2 ms): one a frame at once, by the card");
+        // No raise beyond the limit, whatever room the frames have.
+        bool one = true;
+        for (int i = 0; i < 40; ++i)
+        {
+            card(light, 6.5, 7.2, 1);
+            one = light.frame(calm(1, 15.0), 0.0) == 1 && one;
+        }
+        check(one, "v3.16 card: no raise beyond what the card has time for, whatever room the frames have");
+        // Lighter again: the limit rises as the times come down, and the evidence raises the count.
+        int back = 1;
+        for (int i = 0; i < 120 && back == 1; ++i)
+        {
+            card(light, 4.5, 4.6, 1);
+            back = light.frame(calm(1, 15.0), 0.0);
+        }
+        check(back == 2, "v3.16 card: a lighter scene: the limit rises again and the evidence raises the count");
+        // One slow picture is not the scene.
+        FrameBudget spike;
+        spike.configure(true, k240, kField, 5);
+        spike.cost(3.0);
+        card(spike, 4.5, 4.6, 20);
+        spike.frame(calm(0), 0.0);
+        spike.cardPicture(17.0); // measured: single pictures took the card up to 17 ms
+        check(spike.frame(calm(2), 0.0) == 2, "v3.16 card: one picture that took the card 17 ms does not lower the count");
+        // Where the card has time to spare (1X) there is no limit by it.
+        FrameBudget spare;
+        spare.configure(true, k240, kField, 5);
+        spare.cost(3.0);
+        card(spare, 0.6, 0.9, 20);
+        check(spare.frame(calm(0), 0.0) == 3, "v3.16 card: small card times: no limit by the card");
+        // A raise the card's limit takes back within fifty frames has failed, as one that trouble takes back.
+        FrameBudget failed;
+        failed.configure(true, k240, kField, 5);
+        failed.cost(3.0);
+        card(failed, 5.0, 5.0, 20);                  // two fit, with room to spare (15 ms of 16.2)
+        failed.frame(calm(0), 0.0);                  // two
+        failed.frame(heldUpAt(2), 0.0);              // one
+        int up = 1;
+        for (int i = 0; i < 12 && up == 1; ++i)
+            up = failed.frame(calm(1, 15.0), 0.0);   // back to two on evidence
+        card(failed, 6.5, 7.2, 30);                  // the scene gets heavier right after
+        const int down = failed.frame(calm(2), 0.0);
+        check(up == 2 && down == 1 && failed.why() == FrameBudget::Why::Card && failed.roomAsked(2) == 2.0,
+              "v3.16 card: a raise that the card's limit takes back within fifty frames asks twice the room the next time");
+    }
+
+    {
+        // Amendment v3.16, corrected with the owner's word (2026-11-16): the count is raised only when the higher
+        // count fits the card with a tenth to spare, and lowered only past the limit itself. (Measured 2026-11-16
+        // at 4X: in the heavy part of the test battle the game's own drawing took the card 5.3 ms and a picture
+        // 6.3 ms: two a frame are 17.9 ms of the 18 allowed. At one a frame the times said two fit by a hair, at
+        // two they said it did not: raised and taken back six times in nine seconds.)
+        const auto card = [](FrameBudget &b, double own, double picture, int times) {
+            for (int i = 0; i < times; ++i)
+            {
+                b.cardOwn(own);
+                b.cardPicture(picture);
+            }
+        };
+        FrameBudget edge;
+        edge.configure(true, k240, kField, 5);
+        edge.cost(3.0);
+        card(edge, 5.3, 6.3, 20);
+        const int first = edge.frame(calm(0), 0.0);
+        bool rests = first == 1;
+        for (int i = 0; i < 60; ++i)
+        {
+            card(edge, 5.3, 6.3, 1);
+            rests = edge.frame(calm(1, 15.0), 0.0) == 1 && rests;
+        }
+        check(rests, "v3.16 raise: two a frame would take 17.9 ms of the 18: no raise, the count rests at one");
+        // The same in the light parts with three: 4.0 + 3 x 4.25 = 16.75 ms is within the limit, but not with a
+        // tenth to spare (16.2 ms).
+        FrameBudget three;
+        three.configure(true, k240, kField, 5);
+        three.cost(3.0);
+        card(three, 4.0, 4.25, 20);
+        bool two = three.frame(calm(0), 0.0) == 2;
+        for (int i = 0; i < 60; ++i)
+        {
+            card(three, 4.0, 4.25, 1);
+            two = three.frame(calm(2, 15.0), 0.0) == 2 && two;
+        }
+        check(two, "v3.16 raise: three a frame would take 16.75 ms: within the limit, but not with a tenth to spare: the count rests at two");
+        // With room to spare the count is raised as before.
+        FrameBudget roomy;
+        roomy.configure(true, k240, kField, 5);
+        roomy.cost(3.0);
+        card(roomy, 4.4, 4.6, 20);
+        roomy.frame(calm(0), 0.0);       // two
+        roomy.frame(heldUpAt(2), 0.0);   // one
+        int up = 1;
+        for (int i = 0; i < 12 && up == 1; ++i)
+        {
+            card(roomy, 4.4, 4.6, 1);
+            up = roomy.frame(calm(1, 15.0), 0.0);
+        }
+        check(up == 2, "v3.16 raise: two a frame take 13.6 ms: the evidence raises the count");
+        // Between the two limits a count that is in force stays: it is lowered only past the limit itself.
+        FrameBudget stays;
+        stays.configure(true, k240, kField, 5);
+        stays.cost(3.0);
+        card(stays, 4.4, 4.6, 20);
+        stays.frame(calm(0), 0.0);       // two
+        card(stays, 5.0, 6.4, 40);       // 17.8 ms with two: past the room to spare, within the limit
+        const int kept = stays.frame(calm(2), 0.0);
+        card(stays, 5.3, 6.6, 40);       // 18.5 ms: past the limit
+        const int lowered = stays.frame(calm(2), 0.0);
+        check(kept == 2 && lowered == 1 && stays.why() == FrameBudget::Why::Card,
+              "v3.16 raise: a count in force stays between the two limits and is lowered only past the limit itself");
+    }
+
+    {
+        // Amendment v3.16, with the owner's word of 2026-11-16 ("Do 1"): the count remembers what one more picture
+        // cost the card. (Measured 2026-11-16 at 4X: at one a frame the game's own drawing 5.39 ms and a picture
+        // 5.38 ms said two fit with room to spare; at two a frame they were 5.85 and 6.15 ms and did not fit. Raised
+        // and taken back twice within a second, and twice more with three in the light part.)
+        const auto frame = [](FrameBudget &b, double own, double picture, int started) {
+            b.cardOwn(own);
+            b.cardPicture(picture);
+            FrameBudget::Before before;
+            before.started = started;
+            before.room = 15.0;
+            return b.frame(before, 0.0);
+        };
+        FrameBudget b;
+        b.configure(true, k240, kField, 5);
+        b.cost(3.0);
+        for (int i = 0; i < 20; ++i)
+        {
+            b.cardOwn(6.5);
+            b.cardPicture(6.5);
+        }
+        int count = b.frame(calm(0), 0.0); // a heavy scene: one a frame
+        const int heavy = count;
+        int raisedAfter = 0;
+        for (; raisedAfter < 60 && count == 1; ++raisedAfter)
+            count = frame(b, 5.0, 5.0, 1); // lighter: two fit with room to spare (15 ms of 16.2)
+        const int raised = count;
+        int backAfter = 0;
+        for (; backAfter < 60 && count == 2; ++backAfter)
+            count = frame(b, 5.9, 6.3, 2); // but at two a frame the card's times are longer: 18.5 ms, past the limit
+        const bool takenBack = heavy == 1 && raised == 2 && count == 1 && b.why() == FrameBudget::Why::Card && backAfter < 50;
+        check(takenBack && b.growthPicture(2) > 1.05 && b.growthOwn(2) > 1.02 && b.growthPicture(1) == 1.0,
+              "v3.16 growth: a raise the card's limit takes back leaves what one more picture cost: how much longer the card's times were at two a frame");
+        bool rests = true;
+        for (int i = 0; i < 150; ++i)
+            rests = frame(b, 5.0, 5.0, 1) == 1 && rests; // the same times as before the raise
+        check(takenBack && rests, "v3.16 growth: at the times that led to the failed raise, two a frame are not tried again");
+        int again = 1;
+        for (int i = 0; i < 150 && again == 1; ++i)
+            again = frame(b, 4.3, 4.3, 1); // lighter still: two fit, room to spare, with the times that much longer
+        check(takenBack && again == 2, "v3.16 growth: when two fit with the times that much longer, the count is raised");
+        // A raise that holds is measured too, and puts a figure that was too high right.
+        const double before = b.growthPicture(2);
+        for (int i = 0; i < 30; ++i)
+            again = frame(b, 4.35, 4.4, 2); // at two a frame the times are hardly longer in this scene
+        check(takenBack && again == 2 && b.growthPicture(2) < before && b.growthPicture(2) < 1.1 && b.growthPicture(2) >= 1.0,
+              "v3.16 growth: a raise that holds is measured after twenty frames, and a figure that was too high comes down");
+    }
+
     std::printf("%s (%d failed)\n", failures ? "FAIL" : "PASS", failures);
     return failures ? 1 : 0;
 }

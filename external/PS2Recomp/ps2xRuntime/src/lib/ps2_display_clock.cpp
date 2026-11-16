@@ -17,6 +17,13 @@ namespace ps2x::display_clock
         return static_cast<int64_t>(std::floor((ms + 1e-6 - grid.originMs) / grid.periodMs)) + 1;
     }
 
+    int64_t refreshAtOrAfter(const Grid &grid, double ms)
+    {
+        if (!(grid.periodMs > 0.0))
+            return 0;
+        return static_cast<int64_t>(std::ceil((ms - 1e-6 - grid.originMs) / grid.periodMs));
+    }
+
     bool parseTestDisplay(const char *text, double nowMs, Grid &out)
     {
         if (!text || !*text)
@@ -289,6 +296,7 @@ namespace ps2x::display_clock
         bool g_havePublished = false;
         Grid g_published;
         std::map<uint64_t, Timed> g_announced;
+        std::map<uint64_t, double> g_ownPlaces; // amendment v3.15: field -> the instant its own picture is to be on screen
         double g_latestMs = 0.0;
         std::vector<Outcome> g_outcomes;
     }
@@ -360,6 +368,9 @@ namespace ps2x::display_clock
             if (entry.second.atMs >= atMs)
                 entry.second.isVoid = true;
         }
+        // The game's own pictures of those instants have no place any more: they are shown as soon as they are there.
+        for (auto at = g_ownPlaces.begin(); at != g_ownPlaces.end();)
+            at = at->second >= atMs ? g_ownPlaces.erase(at) : std::next(at);
     }
 
     double latestAnnouncedMs()
@@ -372,34 +383,128 @@ namespace ps2x::display_clock
     {
         std::lock_guard<std::mutex> lock(g_mutex);
         g_announced.clear();
+        g_ownPlaces.clear();
         g_latestMs = 0.0;
     }
 
-    // Issue 049, amendment v3.14 (see the header).
-    namespace
+    void announceOwn(uint64_t field, double atMs)
     {
-        // The middle one of the last presents' times (2026-11-16; until then a smoothed mean, which a second of slow
-        // presents at 4X took to 33 ms where the usual time was 3).
-        constexpr size_t kLiveLags = 15u;
-        std::deque<double> g_liveLags;
-        double g_liveLagMs = 0.0;
-        uint64_t g_ownLate = 0u;
+        std::lock_guard<std::mutex> lock(g_mutex);
+        if (g_ownPlaces.size() >= 64u) // fields whose pictures never came (a load, a pause): the oldest go
+            g_ownPlaces.erase(g_ownPlaces.begin());
+        g_ownPlaces[field] = atMs;
     }
 
-    void noteLiveLag(double ms, double fieldMs)
+    bool takeOwnPlace(uint64_t field, double &atMs)
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        const auto at = g_ownPlaces.find(field);
+        const bool have = at != g_ownPlaces.end();
+        if (have)
+            atMs = at->second;
+        g_ownPlaces.erase(g_ownPlaces.begin(), g_ownPlaces.upper_bound(field)); // this one and the fields before it
+        return have;
+    }
+
+    Turn nextTurn(const Due &inBetween, const Due &after, const Due &own, double nowMs, double leadMs, double ownLeadMs,
+                  bool follows, double takenMs, double &wakeMs)
+    {
+        constexpr double kSame = 1e-3; // ms: two instants closer than this are the same instant
+        wakeMs = 0.0;
+        if (inBetween.have)
+        {
+            if (!follows)
+            {
+                // Its instant has passed, or the picture presented last was for its refresh: it missed its refresh.
+                if (nowMs >= inBetween.atMs || inBetween.atMs <= takenMs + kSame)
+                    return Turn::DropInBetween;
+            }
+            else if ((after.have && nowMs >= after.atMs) ||
+                     (own.have && own.atMs >= inBetween.atMs && nowMs >= own.atMs))
+            {
+                // Late, and the next picture's instant has come too.
+                return Turn::DropInBetween;
+            }
+        }
+        const bool ownFirst = own.have && (!inBetween.have || own.atMs < inBetween.atMs - kSame);
+        if (!ownFirst && !inBetween.have)
+            return Turn::Wait;
+        const double at = ownFirst ? own.atMs : inBetween.atMs, lead = ownFirst ? ownLeadMs : leadMs;
+        if (nowMs >= at - lead)
+            return ownFirst ? Turn::Own : Turn::InBetween;
+        wakeMs = at - lead;
+        return Turn::Wait;
+    }
+
+    // Issue 049, amendments v3.14 and v3.15 (see the header).
+    namespace
+    {
+        // The middle one of the last times (2026-11-16; until then a smoothed mean, which a second of slow presents
+        // at 4X took to 33 ms where the usual time was 3).
+        constexpr size_t kOwnReadies = 15u;
+        std::deque<double> g_ownReadies;
+        double g_ownEarliestMs = 0.0;
+        uint64_t g_ownLate = 0u, g_ownInTime = 0u;
+        std::vector<double> g_cardOwn, g_cardPictures; // amendment v3.16: the card's times not taken yet
+    }
+
+    void noteOwnReady(double ms)
     {
         if (!(ms >= 0.0) || ms > 100.0)
-            return; // not a present of a field's own picture at its time (a pause, a load)
+            return; // not a field's own picture at its time (a pause, a load)
         std::lock_guard<std::mutex> lock(g_mutex);
-        // Held up: more than a quarter field later than usual (the usual time known from eight presents on).
-        if (fieldMs > 0.0 && g_liveLags.size() >= 8u && ms > g_liveLagMs + fieldMs / 4.0)
-            ++g_ownLate;
-        g_liveLags.push_back(ms);
-        while (g_liveLags.size() > kLiveLags)
-            g_liveLags.pop_front();
-        std::vector<double> sorted(g_liveLags.begin(), g_liveLags.end());
+        g_ownReadies.push_back(ms);
+        while (g_ownReadies.size() > kOwnReadies)
+            g_ownReadies.pop_front();
+        std::vector<double> sorted(g_ownReadies.begin(), g_ownReadies.end());
         std::nth_element(sorted.begin(), sorted.begin() + static_cast<std::ptrdiff_t>(sorted.size() / 2u), sorted.end());
-        g_liveLagMs = sorted[sorted.size() / 2u];
+        g_ownEarliestMs = sorted[sorted.size() / 2u];
+    }
+
+    double ownEarliestMs()
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        return g_ownEarliestMs;
+    }
+
+    void noteOwnShown(double lateMs, double fieldMs)
+    {
+        if (!(fieldMs > 0.0) || !(lateMs < 100.0) || !(lateMs > -100.0))
+            return; // not judged, or not a picture at its time (a pause, a load)
+        std::lock_guard<std::mutex> lock(g_mutex);
+        if (lateMs > fieldMs / 4.0)
+            ++g_ownLate;
+        else
+            ++g_ownInTime;
+    }
+
+    uint64_t ownInTimeCount()
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        return g_ownInTime;
+    }
+
+    void noteCardOwn(double ms)
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        if (g_cardOwn.size() < 512u) // nobody takes them: stop collecting
+            g_cardOwn.push_back(ms);
+    }
+
+    void noteCardPicture(double ms)
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        if (g_cardPictures.size() < 512u)
+            g_cardPictures.push_back(ms);
+    }
+
+    void takeCardTimes(std::vector<double> &own, std::vector<double> &pictures)
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        own.insert(own.end(), g_cardOwn.begin(), g_cardOwn.end());
+        pictures.insert(pictures.end(), g_cardPictures.begin(), g_cardPictures.end());
+        g_cardOwn.clear();
+        g_cardPictures.clear();
     }
 
     void noteOwnLate(uint64_t pictures)
@@ -414,10 +519,24 @@ namespace ps2x::display_clock
         return g_ownLate;
     }
 
-    double liveLagMs()
+    double CardClock::add(double sentMs, double finishedMs)
     {
-        std::lock_guard<std::mutex> lock(g_mutex);
-        return g_liveLagMs;
+        if (m_have && finishedMs < m_last)
+        {
+            ++m_disordered;
+            return 0.0;
+        }
+        const double from = m_have ? std::max(sentMs, m_last) : sentMs;
+        m_have = true;
+        m_last = finishedMs;
+        return std::max(0.0, finishedMs - from);
+    }
+
+    void CardClock::reset()
+    {
+        m_have = false;
+        m_last = 0.0;
+        m_disordered = 0u;
     }
 
     void report(const Outcome &outcome)

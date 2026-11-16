@@ -444,7 +444,27 @@ struct GSVulkanBackend::Impl
         {
             gs.flush();
             dirty = false;
+            drawingSent();
         }
+    }
+    // Issue 049, amendment v3.16 (approved 2026-11-16), step 2: the game's own drawing gets a signal of its own.
+    // Right after this memory's drawing went to the device, a piece of nothing is sent behind it with a signal that
+    // fires when the graphics card has finished everything sent up to then; the fields' hand-over tells the
+    // presenter that watches it. (Measured 2026-11-16: without it the drawing either went to the card with no signal
+    // at all, or was kept back and went out with the next in-between picture's signal: the card's time for it could
+    // not be told.) Asking for a signal sends what the device kept back, so the drawing reaches the card here and not
+    // with the next piece that asks for one. Only for the memory whose fields a presenter watches (the game's), and
+    // only while it watches. Caller holds access().
+    void drawingSent()
+    {
+        VulkanGsHandover *fields = scanoutState.handover.get();
+        if (!fields || !fields->watched())
+            return;
+        auto command = device.request_command_buffer();
+        Vulkan::Fence done;
+        device.submit(command, &done);
+        fields->drawingSent(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(),
+                            std::move(done));
     }
     // Caller holds access(). Retire pending readbacks before resetting
     // geometry/history; slots own image and fence until the copy completes.
@@ -760,9 +780,12 @@ bool GSVulkanBackend::CopyPagesFrom(GSRasterBackend &source, const std::bitset<5
     for (uint32_t page = 0; page < 512u; ++page)
         if (pages.test(page))
             list.push_back(page);
+    const bool sourceHadDrawing = s.dirty;
     if (!p.gs.copy_pages_from(s.gs, list.data(), list.size())) // flushes both first
         return false;
     s.dirty = false;
+    if (sourceHadDrawing)
+        s.drawingSent(); // amendment v3.16: the source's drawing (the game's) has just gone to the device
     p.gs.get_register_state() = s.gs.get_register_state();
     p.gs.clobber_register_state();
     p.state = s.state;

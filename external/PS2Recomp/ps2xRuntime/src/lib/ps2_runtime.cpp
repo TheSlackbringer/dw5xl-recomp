@@ -633,12 +633,14 @@ namespace ps2x_dev
         // 5; the read then holds no pixels), 0 for one read into main memory. NotTimed and Void: not queued; the
         // caller keeps or drops the picture.
         enum class Added { Timed, NotTimed, Void };
-        Added addTimed(GSPictureRead &picture, uint64_t windowPicture)
+        Added addTimed(GSPictureRead &picture, uint64_t windowPicture, ps2x::display_clock::Timed *told = nullptr)
         {
             {
                 ps2x::display_clock::Timed info;
                 if (!ps2x::display_clock::take(picture.tag, info))
                     return Added::NotTimed;
+                if (told)
+                    *told = info;
                 ++stats.arrived;
                 if (!haveFrame || info.frame != lastFrame)
                 {
@@ -4308,6 +4310,39 @@ void PS2Runtime::run()
         std::vector<GSPictureRead> strayReads;
         uint64_t strayPictures = 0u, statTimed = 0u;
         auto &turnTimes = turnMs; // following display: what the last 32 turns took up to their present
+        // Issue 049, amendment v3.15 (approved 2026-11-16): a field's own picture has its place on the time line like
+        // every other picture and waits here for it (the code that keeps the time line announces the place,
+        // display_clock::announceOwn). One without a place is shown as soon as it is there.
+        struct OwnWaiting
+        {
+            uint64_t field = 0u;       // the field its frame was sent in
+            double momentMs = 0.0;     // the game moment it shows: its frame's instant
+            double fieldAfterMs = 0.0; // when the field after its frame's began (0: not known)
+            double readyMs = 0.0;      // when the window was told of it: it could have been taken then
+            double placeMs = 0.0;      // its place on the time line (0: none)
+            double atMs = 0.0;         // the instant it is to be on screen: its place, on a fixed-rate display the
+                                       // refresh at or after it (0: at once: no place, or it had passed when the picture came)
+            bool onLine = false;       // a time line was running for its frame
+        };
+        std::deque<OwnWaiting> ownWaiting;
+        double takenAtMs = -1e300; // fixed rate: the refresh the last own picture shown at its place was for
+        // Issue 049, amendment v3.16 (approved 2026-11-16), step 1: the graphics card's time for every picture, the
+        // game's own and the in-between ones, from when each was sent to the card and when the card had finished it
+        // (display_clock::CardClock). DW5XL-DEBUG PS2X_SMOOTH_TIMELINE=1 writes it down:
+        //   [smooth:card] own field=<F> sent=<ms> finished=<ms> took=<ms>
+        //   [smooth:card] picture frame=<n> t=<t> sent=<ms> finished=<ms> took=<ms>
+        struct CardPiece
+        {
+            bool own = false;     // a field's own picture
+            bool drawing = false; // the game's own drawing (step 2)
+            uint64_t field = 0u;
+            uint32_t frame = 0u;
+            double t = 0.0, sentMs = 0.0, finishedMs = 0.0;
+        };
+        std::vector<CardPiece> cardPieces;
+        std::vector<ps2x::gs::GameWindowFieldDone> fieldsDone;
+        dc::CardClock cardClock;
+        double cardOwnMs = 0.0; // step 2: the card's time for the game's own drawing since the last field's picture
         if (timedOwn)
         {
             ps2x_dev::s_inBetween.readerOwnsReads = true; // collect() leaves the reads alone: there are none to read
@@ -4320,6 +4355,7 @@ void PS2Runtime::run()
                 m_eeScheduler->wakePresentationWait();
             });
             window.onTimedFinished([this] { m_eeScheduler->wakePresentationWait(); });
+            window.watchFields(true); // amendment v3.16: when the card has finished the game's own pictures
             std::fprintf(stderr, "[window] in-between pictures are taken on the graphics card and shown at their instants\n");
         }
         else if (s_smoothShow)
@@ -4363,10 +4399,16 @@ void PS2Runtime::run()
                 shownLoads = loads;
                 lastShownField = ps2x::presentation::kNoField;
                 ps2x_dev::s_inBetween.lastMomentMs = -1e300; // v3.14: the loaded game's moments are new as well
+                ownWaiting.clear();                          // v3.15: and no picture of the game before waits for a place
+                takenAtMs = -1e300;
+                cardClock.reset();
+                cardOwnMs = 0.0;
             }
             EeScheduler::PresentationField paced{};
             bool inBetween = false; // this turn presents an in-between picture (the queue's front)
-            double liveFieldStartMs = 0.0; // v3.14: this turn shows a field's own picture: when the field after it began
+            bool ownTurn = false;   // v3.15: this turn presents a field's own picture that waited for its place
+            OwnWaiting showing;     // ... that picture
+            bool showsOwn = false;  // ... and it is shown (no later moment is on screen)
             bool wokeEarly = false;
             double turnStartMs = 0.0;
             auto timedWake = SmoothClock::time_point::max();
@@ -4461,10 +4503,26 @@ void PS2Runtime::run()
                         if (!timedStartedAt.empty())
                             timedStartedAt.pop_front();
                     }
+                    // Amendment v3.16: the picture itself says when it was sent to the card. (Until then the time was
+                    // paired with the pictures by their order, which fell out of step when a picture was cut off:
+                    // measured 2026-11-16 at 4X, a frame or more off.)
+                    if (handed.sentMs > 0.0)
+                        picture.startedMs = handed.sentMs;
                     // Ready when the graphics card had finished it (the window waits for that on a thread of its
                     // own): what was sent to the card is not drawn yet, and the head start has to cover the drawing.
                     picture.readyMs = std::max(picture.startedMs, handed.finishedMs);
-                    if (queue.addTimed(picture, handed.id) != ps2x_dev::InBetweenQueue::Added::Timed)
+                    dc::Timed told;
+                    const ps2x_dev::InBetweenQueue::Added added = queue.addTimed(picture, handed.id, &told);
+                    if (added != ps2x_dev::InBetweenQueue::Added::NotTimed && handed.sentMs > 0.0)
+                    {
+                        CardPiece piece;
+                        piece.frame = told.frame;
+                        piece.t = told.t;
+                        piece.sentMs = handed.sentMs;
+                        piece.finishedMs = handed.finishedMs;
+                        cardPieces.push_back(piece);
+                    }
+                    if (added != ps2x_dev::InBetweenQueue::Added::Timed)
                         window.dropTimed(handed.id); // its time line moved on, or no instant was announced for it
                 }
                 // A picture the hand-over had no place for was read back instead. It is not shown; it is taken out so
@@ -4484,40 +4542,126 @@ void PS2Runtime::run()
                         std::fprintf(stderr, "[window] an in-between picture was read back instead of handed over (no place); such "
                                              "pictures are not shown\n");
                 }
-                const double now = dc::nowMs();
-                // Fixed rate: a picture whose instant has passed missed its refresh. Following display: a picture is on
-                // screen when it is presented, so a late one is still shown unless the next one's instant has come too.
-                while (!queue.timed.empty() &&
-                       (displayGrid.follows ? queue.timed.size() >= 2u && now >= queue.timed[1].info.atMs
-                                            : now >= queue.timed.front().info.atMs))
-                    queue.dropFront(ps2x_dev::InBetweenQueue::Dropped::Late);
-                // Amendment v3.14: one order of game moments on screen. A picture of a moment at or before the one on
-                // screen is not shown any more (the game's own picture of its frame was shown meanwhile).
-                while (!queue.timed.empty() && queue.timed.front().info.momentMs <= queue.lastMomentMs + 0.01)
-                    queue.dropFront(ps2x_dev::InBetweenQueue::Dropped::Late);
-                if (!queue.timed.empty())
+                // Amendment v3.16, step 1: the card's time of the pictures it has finished since the last turn, in
+                // the order it finished them.
+                fieldsDone.clear();
+                window.takeFieldsFinished(fieldsDone);
+                for (const ps2x::gs::GameWindowFieldDone &done : fieldsDone)
                 {
-                    // Fixed rate: handed over in the refresh interval before its instant. Following display: presented
-                    // at its instant; the turn starts as much earlier as a turn has lately taken up to its present.
-                    // A real fixed-rate display: its instants are hand-over deadlines, and the picture is handed over
-                    // soon after the deadline before its own (display_clock::kAimBeforeDeadline); the turn starts as
-                    // much earlier as a turn has lately taken.
-                    const double at = queue.timed.front().info.atMs;
+                    if (!(done.sentMs > 0.0))
+                        continue;
+                    CardPiece piece;
+                    piece.own = !done.drawing;
+                    piece.drawing = done.drawing;
+                    piece.field = done.field;
+                    piece.sentMs = done.sentMs;
+                    piece.finishedMs = done.finishedMs;
+                    cardPieces.push_back(piece);
+                }
+                if (!cardPieces.empty())
+                {
+                    std::stable_sort(cardPieces.begin(), cardPieces.end(),
+                                     [](const CardPiece &a, const CardPiece &b) { return a.finishedMs < b.finishedMs; });
+                    for (const CardPiece &piece : cardPieces)
+                    {
+                        const double took = cardClock.add(piece.sentMs, piece.finishedMs);
+                        // Step 2: handed on to the code that decides the count: an in-between picture's time, and
+                        // the game's own drawing of a frame: all its pieces and its field's picture together.
+                        if (piece.drawing)
+                        {
+                            cardOwnMs += took;
+                        }
+                        else if (piece.own)
+                        {
+                            dc::noteCardOwn(cardOwnMs + took);
+                            cardOwnMs = 0.0;
+                        }
+                        else
+                        {
+                            dc::noteCardPicture(took);
+                        }
+                        if (!dc::logTimeline())
+                            continue;
+                        if (piece.drawing)
+                            std::fprintf(stderr, "[smooth:card] drawing sent=%.3f finished=%.3f took=%.3f\n", piece.sentMs,
+                                         piece.finishedMs, took);
+                        else if (piece.own)
+                            std::fprintf(stderr, "[smooth:card] own field=%llu sent=%.3f finished=%.3f took=%.3f\n",
+                                         static_cast<unsigned long long>(piece.field), piece.sentMs, piece.finishedMs, took);
+                        else
+                            std::fprintf(stderr, "[smooth:card] picture frame=%u t=%.5f sent=%.3f finished=%.3f took=%.3f\n",
+                                         piece.frame, piece.t, piece.sentMs, piece.finishedMs, took);
+                    }
+                    cardPieces.clear();
+                }
+                // Which picture is next, an in-between one or the game's own that waits for its place, and when
+                // (display_clock::nextTurn, amendment v3.15): they go in the order of their instants.
+                //  - Fixed rate: a picture whose instant has passed missed its refresh; it is handed over in the
+                //    refresh interval before its instant. Following display: a picture is on screen when it is
+                //    presented, so a late one is still shown unless the next one's instant has come too; it is
+                //    presented at its instant, and the turn starts as much earlier as a turn has lately taken up to
+                //    its present. A real fixed-rate display: its instants are hand-over deadlines, and the picture is
+                //    handed over soon after the deadline before its own (display_clock::kAimBeforeDeadline).
+                //  - Amendment v3.14: one order of game moments on screen. A picture of a moment at or before the one
+                //    on screen is not shown any more.
+                for (;;)
+                {
+                    while (!queue.timed.empty() && queue.timed.front().info.momentMs <= queue.lastMomentMs + 0.01)
+                        queue.dropFront(ps2x_dev::InBetweenQueue::Dropped::Late);
+                    const double now = dc::nowMs();
+                    dc::Due first, second, own;
+                    if (!queue.timed.empty())
+                    {
+                        first.have = true;
+                        first.atMs = queue.timed.front().info.atMs;
+                    }
+                    if (queue.timed.size() >= 2u)
+                    {
+                        second.have = true;
+                        second.atMs = queue.timed[1].info.atMs;
+                    }
+                    if (!ownWaiting.empty())
+                    {
+                        own.have = true;
+                        own.atMs = ownWaiting.front().atMs;
+                    }
                     const double turnTakes = *std::max_element(turnTimes.begin(), turnTimes.end());
                     const double lead = displayGrid.follows ? turnTakes
                                         : realDisplay ? dc::kAimBeforeDeadline * displayGrid.periodMs + turnTakes : displayGrid.periodMs;
-                    if (now >= at - lead)
+                    // The game's own picture on a fixed-rate display is the picture of its refresh only where no
+                    // in-between picture comes for it: its turn is in the last quarter of the interval before its
+                    // refresh (or as much before it as a turn takes); on a real fixed-rate display a fifth of a
+                    // refresh before its hand-over deadline, as far from it as an in-between picture is aimed after
+                    // the deadline before.
+                    const double ownLead = displayGrid.follows ? turnTakes
+                                           : realDisplay ? (1.0 - dc::kAimBeforeDeadline) * displayGrid.periodMs + turnTakes
+                                                         : std::max(turnTakes, displayGrid.periodMs / 4.0);
+                    double wakeMs = 0.0;
+                    const dc::Turn turn = dc::nextTurn(first, second, own, now, lead, ownLead, displayGrid.follows, takenAtMs, wakeMs);
+                    if (turn == dc::Turn::DropInBetween)
                     {
-                        inBetween = true;
+                        queue.dropFront(ps2x_dev::InBetweenQueue::Dropped::Late);
+                        continue;
+                    }
+                    inBetween = turn == dc::Turn::InBetween;
+                    ownTurn = turn == dc::Turn::Own;
+                    if (inBetween || ownTurn)
                         turnStartMs = now;
-                    }
-                    else
-                    {
-                        timedWake = dc::fromMs(at - lead);
-                    }
+                    else if (wakeMs > 0.0)
+                        timedWake = dc::fromMs(wakeMs);
+                    break;
+                }
+                if (ownTurn)
+                {
+                    // The turn of a field's own picture: as a fresh field's turn was until v3.15, at its place.
+                    showing = ownWaiting.front();
+                    ownWaiting.pop_front();
+                    paced.field = showing.field;
+                    paced.fresh = true;
+                    s_windowFrameField = showing.field;
                 }
             }
-            if (!inBetween)
+            if (!inBetween && !ownTurn)
             {
                 if (timedOwn)
                 {
@@ -4568,22 +4712,24 @@ void PS2Runtime::run()
             // A fresh field is waited for until the GS side has finished it, and
             // what the GS side read back is collected in every turn, so that a read finished between two fields
             // does not wait for the next field. A renderer read at window time is read once per fresh field.
-            // A turn that presents an in-between picture leaves the field's own picture alone, as today's does.
-            if (!inBetween && (paced.fresh || !latchedOnce || gs().fieldScanoutsActive()))
+            // A turn that presents an in-between picture leaves the field's own picture alone, as today's does; so
+            // does the turn of an own picture that waited for its place (v3.15: its field was taken in when it came).
+            const bool fieldTurn = !inBetween && !ownTurn;
+            if (fieldTurn && (paced.fresh || !latchedOnce || gs().fieldScanoutsActive()))
             {
                 gs().latchHostPresentationFrame(paced.fresh ? paced.field : std::numeric_limits<uint64_t>::max(), paced.field);
                 latchedOnce = true;
             }
-            if (!inBetween && paced.fresh)
+            if (fieldTurn && paced.fresh)
                 s_windowFrameField = paced.field;
             const TurnClock::time_point latched = s_stats ? TurnClock::now() : TurnClock::time_point{};
             // Issue 049 v3.2 (P2.3b): in-between pictures read out on the GS side are collected as with today's
             // window (kept, counted, saved with a dumped field). This window shows them from step 5 on.
-            if (!inBetween && pictureGs().pictureReadsActive())
+            if (fieldTurn && pictureGs().pictureReadsActive())
                 ps2x_dev::s_inBetween.collect(this, s_windowFrameField);
             // A picture that only exists in main memory (two fields put together by the CPU at 1x, the CPU
             // renderer): into s_lastFrame, and to the window, which uploads it.
-            if (const uint64_t generation = gs().hostPresentationGeneration(); !inBetween && generation != lastReadGeneration)
+            if (const uint64_t generation = gs().hostPresentationGeneration(); fieldTurn && generation != lastReadGeneration)
             {
                 lastReadGeneration = generation;
                 uint32_t width = 0u, height = 0u, memoryDisplayWidth = 0u, memoryDisplayHeight = 0u;
@@ -4605,6 +4751,44 @@ void PS2Runtime::run()
                     window.memoryPicture(pixels);
                 }
             }
+            if (timedOwn && fieldTurn)
+            {
+                if (paced.fresh)
+                {
+                    // Amendment v3.15: the field's own picture is there. It stands for the instant of the frame it
+                    // shows: the start of the field it is named by (the game sends a frame's list at that field's
+                    // start; the window is told of the picture when the field after it begins: measured 2026-11-15,
+                    // field 3808's picture came 21.2 ms after the instant of the frame sent in field 3808). It waits
+                    // for its place on the time line, and gets its turn at once when it has none or the place has
+                    // passed (display_clock::nextTurn).
+                    OwnWaiting waiting;
+                    waiting.field = paced.field;
+                    waiting.readyMs = dc::nowMs();
+                    std::chrono::steady_clock::time_point lastStart{};
+                    uint64_t lastField = 0u;
+                    std::chrono::nanoseconds lastPeriod{};
+                    waiting.momentMs = waiting.readyMs - fieldPeriodMs;
+                    if (m_eeScheduler->lastFieldStart(lastStart, lastField, lastPeriod) && lastPeriod.count() > 0)
+                    {
+                        const double periodMs = static_cast<double>(lastPeriod.count()) * 1e-6;
+                        waiting.momentMs = dc::toMs(lastStart) - (static_cast<double>(lastField) - static_cast<double>(paced.field)) * periodMs;
+                        waiting.fieldAfterMs = waiting.momentMs + periodMs;
+                    }
+                    double place = 0.0;
+                    waiting.onLine = dc::takeOwnPlace(paced.field, place);
+                    if (waiting.onLine)
+                        waiting.placeMs = place;
+                    if (waiting.onLine && place > waiting.readyMs)
+                    {
+                        waiting.atMs = displayGrid.follows || !(displayGrid.periodMs > 0.0)
+                                           ? place : dc::instantOf(displayGrid, dc::refreshAtOrAfter(displayGrid, place));
+                    }
+                    ownWaiting.push_back(waiting);
+                    continue; // its turn comes with its place
+                }
+                if (!ownWaiting.empty())
+                    continue; // a turn without a new field while a picture waits for its place: that picture's turn is next
+            }
             ps2x::gs::GameWindowLook look;
             look.shape = s_pictureShape.load(std::memory_order_relaxed);
             look.smooth = m_gs.getResolutionScale() > 1u; // issue 047: above 1x the picture is scaled smoothly
@@ -4613,6 +4797,7 @@ void PS2Runtime::run()
             // The window's turn in two halves (step 4): the picture is chosen and placed, the overlays are drawn over
             // it by the code below, then the window is presented.
             ps2x::gs::GameWindowShown shown;
+            bool turnDumped = false; // this turn saved a frame dump: it says nothing about what a turn takes
             if (inBetween)
             {
                 // An in-between picture's turn: the queue's front, which the window holds under its number.
@@ -4632,44 +4817,35 @@ void PS2Runtime::run()
                 // Issue 049: a frame dump holds the picture this window frame shows, named by the field it shows.
                 // The picture is read from the graphics card for it (fetchShownPicture).
                 const bool fieldDumped = devHarness.dumpPresented(s_windowFrameField);
+                turnDumped = fieldDumped;
                 if (pictureGs().pictureReadsActive())
                 {
                     if (fieldDumped)
                         ps2x_dev::s_inBetween.dump(s_windowFrameField, shown.have ? shown.field : std::numeric_limits<uint64_t>::max());
                     ps2x_dev::s_inBetween.retire(s_windowFrameField);
                 }
-                liveFieldStartMs = 0.0;
-                if (timedOwn && paced.fresh)
+                if (ownTurn)
                 {
-                    // Amendment v3.14: the game's own pictures are always shown. A field's own picture stands for the
-                    // instant of the frame it shows: the start of the field it is named by (the game sends a frame's
-                    // list at that field's start; the window is told of the picture when the field after it begins:
-                    // measured 2026-11-15, field 3808's picture came 21.2 ms after the instant of the frame sent in
-                    // field 3808). It is shown when that moment is later than the one on screen: no timed picture
-                    // covered it. Otherwise, while timed pictures cover the present (one was shown for an instant
-                    // less than a field ago), it was taken (and saved if a test asked) but is not shown.
+                    // Amendment v3.14: the game's own pictures are always shown. A field's own picture is shown when
+                    // its moment is later than the one on screen: no timed picture covered it. Otherwise, while timed
+                    // pictures cover the present (one was shown for an instant less than a field ago), it was taken
+                    // (and saved if a test asked) but is not shown.
                     auto &queue = ps2x_dev::s_inBetween;
-                    std::chrono::steady_clock::time_point lastStart{};
-                    uint64_t lastField = 0u;
-                    std::chrono::nanoseconds lastPeriod{};
-                    double moment = dc::nowMs() - fieldPeriodMs, dueMs = 0.0; // dueMs: when the field after it began
-                    if (m_eeScheduler->lastFieldStart(lastStart, lastField, lastPeriod) && lastPeriod.count() > 0)
+                    if (shown.newPicture && showing.momentMs > queue.lastMomentMs + 0.01)
                     {
-                        const double periodMs = static_cast<double>(lastPeriod.count()) * 1e-6;
-                        moment = dc::toMs(lastStart) - (static_cast<double>(lastField) - static_cast<double>(paced.field)) * periodMs;
-                        dueMs = moment + periodMs;
-                    }
-                    if (shown.newPicture && moment > queue.lastMomentMs + 0.01)
-                    {
-                        queue.lastMomentMs = moment;
-                        liveFieldStartMs = dueMs;
-                        if (dc::logTimeline() && queue.lastShownAtMs >= dc::nowMs() - 5.0 * fieldPeriodMs)
-                            std::fprintf(stderr, "[smooth:own] field=%llu moment=%.3f at=%.3f\n",
-                                         static_cast<unsigned long long>(paced.field), moment, dc::nowMs());
+                        queue.lastMomentMs = showing.momentMs;
+                        showsOwn = true;
                     }
                     else if (queue.lastShownAtMs >= dc::nowMs() - fieldPeriodMs)
                     {
                         queue.hiddenForStats += s_windowFrameNewPicture ? 1u : 0u;
+                        // Amendment v3.16, step 3: its turn came, and a later moment is on screen already: whether
+                        // the turn was in time is told as for a picture that is shown.
+                        const double coveredDue = showing.atMs > 0.0 ? showing.atMs
+                                                  : displayGrid.follows && showing.placeMs > 0.0 ? showing.placeMs
+                                                  : showing.fieldAfterMs > 0.0 ? showing.fieldAfterMs + dc::ownEarliestMs() : 0.0;
+                        if (coveredDue > 0.0)
+                            dc::noteOwnShown(dc::nowMs() - coveredDue, fieldPeriodMs);
                         continue;
                     }
                 }
@@ -4715,16 +4891,19 @@ void PS2Runtime::run()
             overlayLines(shown.width, shown.height, eeScheduler().currentVSyncTick());
             const TurnClock::time_point overlaid = s_stats ? TurnClock::now() : TurnClock::time_point{};
             double handedMs = 0.0, handMs = 0.0, aimedAtMs = 0.0;
-            if (inBetween)
+            if (inBetween || showsOwn)
             {
                 handMs = dc::nowMs() - turnStartMs; // what this turn needed up to its present
-                turnTimes[turnAt++ % turnTimes.size()] = handMs;
-                aimedAtMs = ps2x_dev::s_inBetween.timed.front().info.atMs;
-                if (displayGrid.follows || realDisplay)
+                if (!turnDumped)
+                    turnTimes[turnAt++ % turnTimes.size()] = handMs;
+                aimedAtMs = inBetween ? ps2x_dev::s_inBetween.timed.front().info.atMs : showing.atMs; // 0: at once
+                if (aimedAtMs > 0.0 && (displayGrid.follows || realDisplay))
                 {
                     // A following display: presented at its instant. A real fixed-rate display: handed over soon
                     // after the deadline before its own. Sleep close to that time, then spin.
-                    const auto due = dc::fromMs(aimedAtMs - (displayGrid.follows ? 0.0 : dc::kAimBeforeDeadline * displayGrid.periodMs));
+                    const double before = displayGrid.follows ? 0.0
+                                          : (inBetween ? dc::kAimBeforeDeadline : 1.0 - dc::kAimBeforeDeadline) * displayGrid.periodMs;
+                    const auto due = dc::fromMs(aimedAtMs - before);
                     if (due - SmoothClock::now() > std::chrono::milliseconds(2))
                         std::this_thread::sleep_until(due - std::chrono::milliseconds(1));
                     while (SmoothClock::now() < due)
@@ -4733,10 +4912,29 @@ void PS2Runtime::run()
                 handedMs = dc::nowMs();
             }
             window.present(shown, look);
-            // Amendment v3.14: how long after the field after its own began a field's own picture is presented, for the time
-            // line of the in-between pictures.
-            if (liveFieldStartMs > 0.0 && shown.presented)
-                dc::noteLiveLag(dc::nowMs() - liveFieldStartMs, fieldPeriodMs);
+            if (showsOwn)
+            {
+                // Amendment v3.15. The earliest: when the window could have handed this picture over (told of it,
+                // plus what this turn needed up to its present), after the field after its frame's began. Held up:
+                // presented more than a quarter field after its place (one without a place: after the earliest; so
+                // on a fixed-rate display where the line runs ahead of the game's own pictures, which is no fault).
+                const double presentedMs = dc::nowMs();
+                if (showing.fieldAfterMs > 0.0 && !turnDumped)
+                    dc::noteOwnReady(showing.readyMs + handMs - showing.fieldAfterMs);
+                const double dueMs = showing.atMs > 0.0 ? showing.atMs
+                                     : displayGrid.follows && showing.placeMs > 0.0 ? showing.placeMs
+                                     : showing.fieldAfterMs > 0.0 ? showing.fieldAfterMs + dc::ownEarliestMs() : 0.0;
+                if (dueMs > 0.0 && shown.presented)
+                    dc::noteOwnShown(presentedMs - dueMs, fieldPeriodMs);
+                if (!displayGrid.follows && showing.atMs > 0.0)
+                    takenAtMs = showing.atMs;
+                // DW5XL-DEBUG PS2X_SMOOTH_TIMELINE=1: a field's own picture: its moment, when it was handed over, its
+                // place on the time line (0: none), when the window was told of it and when the present had returned.
+                if (dc::logTimeline() && (showing.onLine || ps2x_dev::s_inBetween.lastShownAtMs >= presentedMs - 5.0 * fieldPeriodMs))
+                    std::fprintf(stderr, "[smooth:own] field=%llu moment=%.3f at=%.3f place=%.3f ready=%.3f presented=%.3f\n",
+                                 static_cast<unsigned long long>(showing.field), showing.momentMs, handedMs, showing.placeMs,
+                                 showing.readyMs, presentedMs);
+            }
             // Issue 049, amendment v3.13: a wait for the graphics driver that ran into its limit in this turn. The
             // window has gone on by itself; here it is written down, with what is needed to find out why.
             noAnswers.clear();
@@ -4766,7 +4964,7 @@ void PS2Runtime::run()
                 std::fprintf(stderr, "%s\n", line.c_str());
                 appendWindowWaitRecord(line);
             }
-            if (inBetween && realDisplay && shown.presented)
+            if ((inBetween || (showsOwn && aimedAtMs > 0.0)) && realDisplay && shown.presented)
             {
                 if (!displayGrid.follows)
                 {
@@ -4967,6 +5165,7 @@ void PS2Runtime::run()
         {
             setPictureReadSubmitted({});
             window.onTimedFinished({});
+            window.watchFields(false);
             ps2x_dev::s_inBetween.dropWindowPicture = nullptr;
             window.attachTimedPictures(nullptr);
         }

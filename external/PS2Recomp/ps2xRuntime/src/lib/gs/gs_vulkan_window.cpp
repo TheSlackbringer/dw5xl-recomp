@@ -102,6 +102,7 @@ namespace
     using ps2x::gs::GameWindowShown;
     using ps2x::gs::GameWindowTimed;
     using ps2x::gs::GameWindowReport;
+    using ps2x::gs::GameWindowFieldDone;
     using ps2x::gs::GameWindowNoAnswer;
     using ps2x::gs::WindowPicturePart;
 
@@ -224,14 +225,18 @@ namespace
             {
                 Util::register_thread_index(0);
                 attachTimedPictures(nullptr);
+                watchFields(false);
                 {
                     std::lock_guard<std::mutex> lock(m_finishMutex);
                     m_finishStop = true;
                     m_onTimedFinished = nullptr;
                 }
                 m_finishWake.notify_one();
+                m_fieldWake.notify_one();
                 if (m_finishThread.joinable())
                     m_finishThread.join();
+                if (m_fieldThread.joinable())
+                    m_fieldThread.join();
                 if (m_link)
                 {
                     if (m_current)
@@ -756,6 +761,7 @@ namespace
                 waiting.timed.height = picture.height;
                 waiting.timed.displayWidth = picture.displayWidth ? picture.displayWidth : picture.width;
                 waiting.timed.displayHeight = picture.displayHeight ? picture.displayHeight : picture.height;
+                waiting.timed.sentMs = picture.sentMs;
                 {
                     std::lock_guard<std::mutex> lock(m_finishMutex);
                     if (picture.done)
@@ -788,6 +794,55 @@ namespace
                     break;
                 }
             }
+        }
+
+        void watchFields(bool on) override
+        {
+            if (!m_link || !m_link->fields)
+                return;
+            if (on)
+            {
+                {
+                    std::lock_guard<std::mutex> lock(m_finishMutex);
+                    m_fieldWatch = true;
+                    if (!m_fieldThread.joinable())
+                        m_fieldThread = std::thread([this] { waitForFields(); });
+                }
+                // Called on the renderer's thread for every field's picture it hands over: the wait starts at once.
+                m_link->fields->onSent([this](const VulkanGsHandover::Sent &sent) {
+                    {
+                        std::lock_guard<std::mutex> lock(m_finishMutex);
+                        if (!m_fieldWatch)
+                            return;
+                        FieldWait wait;
+                        wait.renderer = sent.renderer;
+                        wait.info.field = sent.field;
+                        wait.info.order = sent.order;
+                        wait.info.sentMs = sent.sentMs;
+                        wait.info.drawing = sent.drawing;
+                        wait.epoch = m_fieldEpoch;
+                        wait.done = sent.done;
+                        m_fieldQueue.push_back(std::move(wait));
+                    }
+                    m_fieldWake.notify_one();
+                });
+            }
+            else
+            {
+                m_link->fields->onSent({}); // no call is in flight when this returns
+                std::lock_guard<std::mutex> lock(m_finishMutex);
+                m_fieldWatch = false;
+                m_fieldQueue.clear();
+                m_fieldsFinished.clear();
+                ++m_fieldEpoch;
+            }
+        }
+
+        void takeFieldsFinished(std::vector<GameWindowFieldDone> &out) override
+        {
+            std::lock_guard<std::mutex> lock(m_finishMutex);
+            out.insert(out.end(), m_fieldsFinished.begin(), m_fieldsFinished.end());
+            m_fieldsFinished.clear();
         }
 
         void dropTimed(uint64_t id) override
@@ -1518,6 +1573,43 @@ namespace
                 lock.lock();
             }
         }
+        // Amendment v3.16: the same for the game's fields' pictures, each waited for from the moment it was sent.
+        struct FieldWait
+        {
+            std::shared_ptr<void> renderer; // declared first: it goes last
+            GameWindowFieldDone info;
+            uint64_t epoch = 0u;
+            Vulkan::Fence done;
+        };
+        void waitForFields()
+        {
+            std::unique_lock<std::mutex> lock(m_finishMutex);
+            for (;;)
+            {
+                m_fieldWake.wait(lock, [this] { return m_finishStop || !m_fieldQueue.empty(); });
+                if (m_finishStop)
+                    return;
+                FieldWait next = std::move(m_fieldQueue.front());
+                m_fieldQueue.pop_front();
+                lock.unlock();
+                next.done->wait();
+                next.info.finishedMs = steadyMs();
+                next.done.reset();
+                next.renderer.reset();
+                lock.lock();
+                if (next.epoch != m_fieldEpoch)
+                    continue; // of a watch that was switched off meanwhile
+                m_fieldsFinished.push_back(next.info);
+                while (m_fieldsFinished.size() > 256u) // nobody takes them
+                    m_fieldsFinished.pop_front();
+            }
+        }
+        std::condition_variable m_fieldWake;
+        std::deque<FieldWait> m_fieldQueue;
+        std::deque<GameWindowFieldDone> m_fieldsFinished;
+        std::thread m_fieldThread;
+        uint64_t m_fieldEpoch = 0u;
+        bool m_fieldWatch = false;
         std::mutex m_finishMutex;
         std::condition_variable m_finishWake;
         std::deque<FinishWait> m_finishQueue;

@@ -24,6 +24,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <vector>
@@ -51,6 +52,9 @@ struct HandedPicture
     // everything that drew it. It can be waited for on any thread. (Issue 049 v3.12 step 5: a picture sent to the
     // card is not yet a picture the card has drawn; found on the real display 2026-11-14.)
     Vulkan::Fence done;
+    // Issue 049, amendment v3.16: when it was sent to the graphics card, with everything that drew it (milliseconds
+    // on the PC's steady clock; 0: not noted).
+    double sentMs = 0.0;
 
     explicit operator bool() const { return static_cast<bool>(image); }
 };
@@ -90,6 +94,25 @@ public:
     // renderer may copy the next picture into the image from then on.
     void release(HandedPicture &picture);
     Counts counts() const;
+    // Issue 049, amendment v3.16: a picture that was just sent to the graphics card, for a presenter that notes
+    // when the card has finished it, whether or not it has taken the picture by then. `told` is called on the
+    // renderer's thread for every picture handed over from now on, with the hand-over's lock held: it must be
+    // quick and must not call the hand-over. Empty: nobody is told. When this returns, no call is in flight.
+    struct Sent
+    {
+        std::shared_ptr<void> renderer; // keeps the device object of `done` alive (declared first: it goes last)
+        uint64_t field = 0, order = 0, tag = 0;
+        double sentMs = 0.0;
+        Vulkan::Fence done;
+        // Step 2: not a picture but the game's own drawing that the renderer has just sent to the card (drawingSent).
+        bool drawing = false;
+    };
+    void onSent(std::function<void(const Sent &)> told);
+    // Whether a presenter is told (onSent): the renderer asks before it makes a signal for the game's own drawing.
+    bool watched() const { return m_watched.load(std::memory_order_acquire); }
+    // The renderer's side (the caller holds the renderer's device lock): the game's own drawing went to the card at
+    // `sentMs`, and `done` fires when the card has finished everything sent up to then.
+    void drawingSent(double sentMs, Vulkan::Fence done);
 
     // --- The renderer's side. The caller holds the renderer's device lock. ---
     struct Target
@@ -124,6 +147,8 @@ private:
     Counts m_counts;
     std::atomic<bool> m_started{false};
     std::atomic<bool> m_pixels{false};
+    std::function<void(const Sent &)> m_onSent;
+    std::atomic<bool> m_watched{false};
 };
 
 // What GSVulkanBackend::PresenterLink() gives a presenter.

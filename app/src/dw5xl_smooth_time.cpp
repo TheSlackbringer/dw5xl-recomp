@@ -61,7 +61,53 @@ namespace dw5xl::smooth
         return sent;
     }
 
-    void HeadStartMeter::add(double nowMs, uint32_t frame, double used, double spare)
+    bool HeadStartMeter::rule(const std::vector<std::pair<uint32_t, double>> &row, double &wanted, double &largest)
+    {
+        if (row.empty())
+            return false;
+        // From the largest need down: the first need that the frames at or above it reached in kMoments separate
+        // moments (frames in a row, by their numbers, are one moment), or in kFrames frames. Frames with the same
+        // need count together.
+        std::vector<size_t> order(row.size());
+        std::iota(order.begin(), order.end(), size_t{0});
+        std::stable_sort(order.begin(), order.end(), [&row](size_t a, size_t b) { return row[a].second > row[b].second; });
+        std::vector<char> counted(row.size(), 0);
+        largest = row[order.front()].second;
+        wanted = largest; // nothing was reached often enough: the largest need
+        int moments = 0;
+        for (size_t i = 0; i < order.size(); ++i)
+        {
+            const size_t at = order[i];
+            const bool before = at > 0u && counted[at - 1u] != 0 && row[at - 1u].first + 1u == row[at].first;
+            const bool after = at + 1u < counted.size() && counted[at + 1u] != 0 && row[at].first + 1u == row[at + 1u].first;
+            moments += 1 - (before ? 1 : 0) - (after ? 1 : 0); // a new moment, one that grew, or two that became one
+            counted[at] = 1;
+            if (i + 1u < order.size() && row[order[i + 1u]].second == row[at].second)
+                continue;
+            if (moments >= kMoments || static_cast<int>(i + 1u) >= kFrames)
+            {
+                wanted = row[at].second;
+                break;
+            }
+        }
+        return true;
+    }
+
+    bool HeadStartMeter::wantedAt(int count, double &out) const
+    {
+        std::vector<std::pair<uint32_t, double>> row; // (frame, need) of the frames decided at `count` or fewer
+        row.reserve(m_frames.size());
+        for (const Frame &f : m_frames)
+        {
+            if (f.count <= count)
+                row.emplace_back(f.frame, f.need);
+        }
+        std::stable_sort(row.begin(), row.end(), [](const auto &a, const auto &b) { return a.first < b.first; });
+        double largest = 0.0;
+        return rule(row, out, largest);
+    }
+
+    void HeadStartMeter::add(double nowMs, uint32_t frame, double used, double spare, int count)
     {
         const double need = used - spare;
         if (!m_any)
@@ -77,37 +123,22 @@ namespace dw5xl::smooth
         if (entry != m_frames.rend())
             entry->need = std::max(entry->need, need);
         else
-            m_frames.push_back(Frame{nowMs, frame, need});
+            m_frames.push_back(Frame{nowMs, frame, need, count});
 
-        // The frames in the game's order, each with its place in that row. Then from the largest need down: the
-        // first need that the frames at or above it reached in kMoments separate moments (frames in a row are one
-        // moment), or in kFrames frames. Frames with the same need count together.
-        std::vector<std::pair<uint32_t, double>> row; // (frame, need)
+        std::vector<std::pair<uint32_t, double>> row; // (frame, need), in the game's order
         row.reserve(m_frames.size());
         for (const Frame &f : m_frames)
             row.emplace_back(f.frame, f.need);
         std::stable_sort(row.begin(), row.end(), [](const auto &a, const auto &b) { return a.first < b.first; });
-        std::vector<size_t> order(row.size());
-        std::iota(order.begin(), order.end(), size_t{0});
-        std::stable_sort(order.begin(), order.end(), [&row](size_t a, size_t b) { return row[a].second > row[b].second; });
-        std::vector<char> counted(row.size(), 0);
-        m_largest = row[order.front()].second;
-        m_wanted = m_largest; // nothing was reached often enough: the largest need
-        int moments = 0;
-        for (size_t i = 0; i < order.size(); ++i)
-        {
-            const size_t at = order[i];
-            const bool before = at > 0u && counted[at - 1u] != 0, after = at + 1u < counted.size() && counted[at + 1u] != 0;
-            moments += 1 - (before ? 1 : 0) - (after ? 1 : 0); // a new moment, one that grew, or two that became one
-            counted[at] = 1;
-            if (i + 1u < order.size() && row[order[i + 1u]].second == row[at].second)
-                continue;
-            if (moments >= kMoments || static_cast<int>(i + 1u) >= kFrames)
-            {
-                m_wanted = row[at].second;
-                break;
-            }
-        }
+        rule(row, m_wanted, m_largest);
+    }
+
+    double headStartFor(bool follows, double wanted, double earliest, double field, double period)
+    {
+        const double asked = follows ? std::max(wanted, earliest) : wanted;
+        if (!(field > 0.0))
+            return asked;
+        return std::min(asked, follows ? field : field - std::clamp(period, 0.0, field));
     }
 
     void FrameBudget::configure(bool follows, double displayPeriod, double fieldPeriod, int most)
@@ -126,8 +157,11 @@ namespace dw5xl::smooth
         m_count = -1;
         m_why = Why::None;
         m_factors.assign(static_cast<size_t>(most) + 2u, 1.0);
+        m_growth.assign(static_cast<size_t>(most) + 2u, Growth{});
+        m_growthFor = -1;
         m_raised = false;
-        m_meanAtLesson = 0.0;
+        m_sceneAtLesson = 0.0;
+        m_settling = false;
         m_heldUp = false;
         changed();
         m_sinceMeasure = 0;
@@ -146,6 +180,7 @@ namespace dw5xl::smooth
         case Why::Lost: return "pictures-lost";
         case Why::Cost: return "cost";
         case Why::Evidence: return "evidence";
+        case Why::Card: return "card";
         default: return "none";
         }
     }
@@ -164,6 +199,91 @@ namespace dw5xl::smooth
             return;
         m_mean = m_mean > 0.0 ? m_mean + (ms - m_mean) * 0.1 : ms;
         m_high = std::max(m_high, ms);
+        m_costs.push_back(ms);
+        m_costSum += ms;
+        while (m_costs.size() > static_cast<size_t>(kSceneCosts))
+        {
+            m_costSum -= m_costs.front();
+            m_costs.pop_front();
+        }
+        m_scene = m_costSum / static_cast<double>(m_costs.size());
+    }
+
+    // The card's times: smoothed, and the highest the smoothed value was lately (one slow picture is not the scene).
+    void FrameBudget::cardOwn(double ms)
+    {
+        if (!(ms >= 0.0))
+            return;
+        m_cardOwnMean = m_cardOwnHigh > 0.0 ? m_cardOwnMean + (ms - m_cardOwnMean) * 0.1 : ms;
+        m_cardOwnHigh = std::max(m_cardOwnMean, m_cardOwnHigh * kDecay);
+    }
+
+    void FrameBudget::cardPicture(double ms)
+    {
+        if (!(ms > 0.0))
+            return;
+        m_cardPictureMean = m_cardPictureHigh > 0.0 ? m_cardPictureMean + (ms - m_cardPictureMean) * 0.1 : ms;
+        m_cardPictureHigh = std::max(m_cardPictureMean, m_cardPictureHigh * kDecay);
+    }
+
+    void FrameBudget::ownInTime() { m_settling = false; }
+
+    double FrameBudget::growthOwn(int count) const
+    {
+        return count >= 0 && static_cast<size_t>(count) < m_growth.size() ? m_growth[static_cast<size_t>(count)].own : 1.0;
+    }
+
+    double FrameBudget::growthPicture(int count) const
+    {
+        return count >= 0 && static_cast<size_t>(count) < m_growth.size() ? m_growth[static_cast<size_t>(count)].picture : 1.0;
+    }
+
+    // Whether `count` pictures a frame fit the card with room to spare (kRaiseShare of its limit), by the card's
+    // times now made as much longer as they were at that count when it was last raised to.
+    bool FrameBudget::cardHasRoomFor(int count) const
+    {
+        if (count <= 0 || !(m_cardPictureHigh > 0.0))
+            return true;
+        const double needs = m_cardOwnHigh * growthOwn(count) + static_cast<double>(count) * m_cardPictureHigh * growthPicture(count);
+        return needs <= kRaiseShare * kShare * m_fieldPeriod + kEps;
+    }
+
+    // The count was raised to m_growthFor: how much longer the card's times are now than when that was decided.
+    void FrameBudget::learnGrowth()
+    {
+        if (m_growthFor < 0 || static_cast<size_t>(m_growthFor) >= m_growth.size())
+            return;
+        Growth growth;
+        if (m_cardOwnAtRaise > 0.0 && m_cardOwnHigh > 0.0)
+            growth.own = std::clamp(m_cardOwnHigh / m_cardOwnAtRaise, 1.0, kMostGrowth);
+        if (m_cardPictureAtRaise > 0.0 && m_cardPictureHigh > 0.0)
+            growth.picture = std::clamp(m_cardPictureHigh / m_cardPictureAtRaise, 1.0, kMostGrowth);
+        m_growth[static_cast<size_t>(m_growthFor)] = growth;
+    }
+
+    // What the display's rate asks for and the graphics card has time for: its share of a game frame (for a raise:
+    // `share` of that), less the game's own drawing, in pictures.
+    int FrameBudget::byCard(double share) const
+    {
+        int pictures = byDisplay();
+        if (m_cardPictureHigh > 0.0)
+        {
+            const double left = share * kShare * m_fieldPeriod - m_cardOwnHigh;
+            pictures = std::min(pictures, std::max(0, static_cast<int>(std::floor(left / m_cardPictureHigh + kEps))));
+        }
+        return pictures;
+    }
+
+    // A frame at this count: whether a picture was lost in it (the last kLostOf are kept).
+    void FrameBudget::recent(bool lost)
+    {
+        m_recent.push_back(lost);
+        m_lost += lost ? 1 : 0;
+        while (m_recent.size() > static_cast<size_t>(kLostOf))
+        {
+            m_lost -= m_recent.front() ? 1 : 0;
+            m_recent.pop_front();
+        }
     }
 
     void FrameBudget::ready(double firstMs, double eachMs)
@@ -300,12 +420,16 @@ namespace dw5xl::smooth
             // The raise failed: twice the room the next time this count is tried.
             double &factor = m_factors[static_cast<size_t>(m_count)];
             factor = std::min(factor * 2.0, kMostRoom);
-            m_meanAtLesson = m_mean;
+            m_sceneAtLesson = m_scene;
         }
+        if (m_growthFor == m_count)
+            learnGrowth(); // taken back before its times were measured: measured now
+        m_growthFor = -1;
         m_raised = false;
         m_count = settle(m_count - 1);
         m_why = why;
         changed();
+        m_settling = true; // until one of the game's own pictures is in time again
     }
 
     void FrameBudget::verdict(const Before &before)
@@ -317,10 +441,20 @@ namespace dw5xl::smooth
             return; // decided under another count
         if (before.ownLate)
         {
-            // Not a frame: the game's own picture came late while this count's pictures were being drawn.
+            // Not a frame: the game's own picture came late while this count's pictures were being drawn. Right
+            // after a lowering it counts as a frame with a lost picture: the graphics card may still be working off
+            // what the higher count left.
             m_evidence.clear();
-            if (m_count > 0)
+            if (m_count > 0 && m_settling)
+            {
+                recent(true);
+                if (m_lost >= kLost)
+                    lower(Why::Lost);
+            }
+            else if (m_count > 0)
+            {
                 lower(Why::OwnLate);
+            }
             return;
         }
         const bool lost = before.cutOff || before.late;
@@ -332,13 +466,7 @@ namespace dw5xl::smooth
                 m_evidence.push_back(Evidence{before.room, before.readyFirst, before.readyEach});
             return;
         }
-        m_recent.push_back(lost);
-        m_lost += lost ? 1 : 0;
-        while (m_recent.size() > static_cast<size_t>(kLostOf))
-        {
-            m_lost -= m_recent.front() ? 1 : 0;
-            m_recent.pop_front();
-        }
+        recent(lost);
         if (before.heldUp)
         {
             lower(Why::HeldUp);
@@ -380,25 +508,50 @@ namespace dw5xl::smooth
         m_high = std::max(m_mean, m_high * kDecay);
 
         // Another scene: what failed raises taught no longer holds.
-        if (m_mean > 0.0 && m_meanAtLesson > 0.0 && (m_mean < m_meanAtLesson * kChanged || m_mean > m_meanAtLesson / kChanged))
+        if (m_scene > 0.0 && m_sceneAtLesson > 0.0 && (m_scene < m_sceneAtLesson * kChanged || m_scene > m_sceneAtLesson / kChanged))
         {
             std::fill(m_factors.begin(), m_factors.end(), 1.0);
             m_raised = false;
-            m_meanAtLesson = 0.0;
+            m_sceneAtLesson = 0.0;
         }
 
-        const int fits = settle(byCost());
+        // The count was raised some frames ago and is still in force: what one more picture cost the card.
+        if (m_growthFor >= 0)
+        {
+            if (m_count != m_growthFor)
+                m_growthFor = -1;
+            else if (++m_growthFrames >= kGrowthFrames)
+            {
+                learnGrowth();
+                m_growthFor = -1;
+            }
+        }
+        const int byDevice = settle(byCost()), byCardNow = settle(byCard());
+        const int fits = std::min(byDevice, byCardNow);
+        int fitsWithRoom = fits; // what a raise may go to: the most that fit the card with room to spare
+        while (fitsWithRoom > 0 && !cardHasRoomFor(fitsWithRoom))
+            fitsWithRoom = settle(fitsWithRoom - 1);
         if (m_count < 0)
         {
-            m_count = firstFit(fits, untilLine);
+            m_count = firstFit(fitsWithRoom, untilLine);
             m_why = Why::First;
             m_raised = false;
             changed();
         }
         else if (fits < m_count)
         {
+            if (m_raised)
+            {
+                // A raise that a limit takes back before it has held has failed, as one that trouble takes back.
+                double &factor = m_factors[static_cast<size_t>(m_count)];
+                factor = std::min(factor * 2.0, kMostRoom);
+                m_sceneAtLesson = m_scene;
+            }
+            if (m_growthFor == m_count)
+                learnGrowth(); // taken back before its times were measured: measured now
+            m_growthFor = -1;
             m_count = fits;
-            m_why = Why::Cost;
+            m_why = byCardNow < byDevice ? Why::Card : Why::Cost;
             m_raised = false;
             changed();
         }
@@ -407,7 +560,7 @@ namespace dw5xl::smooth
             // One more, on evidence.
             const int next = above(m_count);
             const size_t frames = m_count == 0 ? 1u : static_cast<size_t>(kEvidence);
-            if (next > m_count && next <= fits && m_evidence.size() >= frames && m_high > 0.0)
+            if (next > m_count && next <= fitsWithRoom && m_evidence.size() >= frames && m_high > 0.0)
             {
                 // The pictures the higher count adds to the frames the evidence is of (a measuring picture's frame had one).
                 const int adds = m_count == 0 ? std::max(1, next - 1) : next - m_count;
@@ -435,6 +588,12 @@ namespace dw5xl::smooth
                 if (room >= roomAsked(next) * needs * static_cast<double>(adds) &&
                     (m_count == 0 || inTime(next, stepOf(next), untilLine, first, std::max(each, 0.0))))
                 {
+                    // What one more picture costs the card is measured from here (not from none: there the card's
+                    // times are those of single measuring pictures).
+                    m_growthFor = m_count > 0 ? next : -1;
+                    m_growthFrames = 0;
+                    m_cardOwnAtRaise = m_cardOwnHigh;
+                    m_cardPictureAtRaise = m_cardPictureHigh;
                     m_count = next;
                     m_why = Why::Evidence;
                     m_raised = true;

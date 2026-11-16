@@ -262,39 +262,163 @@ int main()
         check(was && !published(grid), "a published display can be withdrawn");
     }
     {
-        // Issue 049 v3.14 (2026-11-16): how long the window needs to present a field's own picture is the middle one
-        // of the last such times: one slow present does not move it, and when the times change it follows fully.
+        // Issue 049 v3.14 (2026-11-16), v3.15: the earliest the window can show a field's own picture is the middle
+        // one of the last such times: one slow turn does not move it, and when the times change it follows fully.
         // (Measured 2026-11-15 at 4X: as a smoothed mean it went to 33 ms in two seconds of slow presents, and the
-        // time line then needed six seconds to come back: all that time every in-between picture was due after
-        // the game's own picture and was left out.)
+        // time line then needed six seconds to come back.)
         for (int i = 0; i < 20; ++i)
-            noteLiveLag(3.0);
-        const double usual = liveLagMs();
-        noteLiveLag(80.0);
-        const double afterOne = liveLagMs();
+            noteOwnReady(3.0);
+        const double usual = ownEarliestMs();
+        noteOwnReady(80.0);
+        const double afterOne = ownEarliestMs();
         for (int i = 0; i < 15; ++i)
-            noteLiveLag(9.0);
-        const double changed = liveLagMs();
-        noteLiveLag(150.0); // not a present at its time (a pause, a load): left out
-        noteLiveLag(-1.0);
+            noteOwnReady(9.0);
+        const double changed = ownEarliestMs();
+        noteOwnReady(150.0); // not a picture at its time (a pause, a load): left out
+        noteOwnReady(-1.0);
         check(std::fabs(usual - 3.0) < 1e-9 && std::fabs(afterOne - 3.0) < 1e-9 && std::fabs(changed - 9.0) < 1e-9 &&
-                  std::fabs(liveLagMs() - 9.0) < 1e-9,
-              "the time the window needs for a field's own picture: one slow present does not move it; fifteen at another time do, fully");
+                  std::fabs(ownEarliestMs() - 9.0) < 1e-9,
+              "the earliest the window can show a field's own picture: one slow turn does not move it; fifteen at another time do, fully");
     }
     {
-        // Issue 049 v3.14 (2026-11-16): the game's own picture held up. A present more than a quarter field later
-        // than the usual time counts, and so does a field whose own picture was not shown at all.
+        // Amendment v3.15: the game's own picture held up. One presented more than a quarter field after its place
+        // counts, and so does a field whose own picture was not shown at all.
         const uint64_t before = ownLateCount();
-        for (int i = 0; i < 20; ++i)
-            noteLiveLag(3.0, 20.0);
-        noteLiveLag(6.0, 20.0); // a little late
+        noteOwnShown(0.2, 20.0);  // at its place
+        noteOwnShown(3.0, 20.0);  // a little late
+        noteOwnShown(-4.0, 20.0); // (never before its place; a negative number is not late)
         const uint64_t little = ownLateCount() - before;
-        noteLiveLag(9.5, 20.0); // more than a quarter field (5 ms) later than the usual 3 ms
+        noteOwnShown(6.5, 20.0);  // more than a quarter field (5 ms) after its place
         const uint64_t late = ownLateCount() - before;
-        noteLiveLag(9.5);       // no field length given: not judged
-        noteOwnLate(2u);        // two fields whose own pictures were not shown
+        noteOwnShown(6.5, 0.0);   // no field length given: not judged
+        noteOwnShown(400.0, 20.0); // a pause, a load: not a picture at its time
+        noteOwnLate(2u);          // two fields whose own pictures were not shown
         check(little == 0u && late == 1u && ownLateCount() - before == 3u,
-              "the game's own picture held up: a present a quarter field later than usual counts, a little later does not; fields not shown count");
+              "the game's own picture held up: presented a quarter field after its place counts, a little later does not; fields not shown count");
+    }
+    {
+        // Amendment v3.15: the first refresh at or after a time (the game's own picture on a fixed-rate display is
+        // shown by the first refresh at or after its place).
+        Grid grid;
+        grid.periodMs = 10.0;
+        grid.originMs = 5.0;
+        check(refreshAtOrAfter(grid, 15.0) == 1 && refreshAtOrAfter(grid, 15.001) == 2 && refreshAtOrAfter(grid, 5.0) == 0 &&
+                  refreshAtOrAfter(grid, 5.2) == 1 && refreshAtOrAfter(grid, -7.0) == -1,
+              "the first refresh at or after a time (a time exactly on a refresh gives that one)");
+    }
+    {
+        // Amendment v3.15: the places of the game's own pictures, by the field their frame was sent in.
+        forgetAnnounced();
+        double at = 0.0;
+        const bool none = takeOwnPlace(100u, at);
+        announceOwn(100u, 2050.0);
+        announceOwn(101u, 2070.0);
+        announceOwn(102u, 2090.0);
+        const bool have = takeOwnPlace(100u, at) && at == 2050.0;
+        const bool once = !takeOwnPlace(100u, at);
+        const bool later = takeOwnPlace(102u, at) && at == 2090.0; // field 101's picture never came
+        const bool passed = !takeOwnPlace(101u, at);
+        announceOwn(103u, 2110.0);
+        announceOwn(104u, 2130.0);
+        voidFrom(2120.0); // the time line moved on: places from that instant on are void
+        const bool kept = takeOwnPlace(103u, at) && at == 2110.0;
+        const bool voided = !takeOwnPlace(104u, at);
+        announceOwn(105u, 2150.0);
+        forgetAnnounced();
+        check(!none && have && once && later && passed && kept && voided && !takeOwnPlace(105u, at),
+              "the game's own picture's place: taken once by its field; a field passed over is forgotten; void when the line moves on");
+    }
+    {
+        // Amendment v3.15: the window's next turn. The game's own picture waits for its place like every other
+        // picture; the pictures go in the order of their instants.
+        const auto due = [](double at) { Due d; d.have = true; d.atMs = at; return d; };
+        const Due none;
+        double wake = -1.0;
+        // A display that follows the window; a turn takes 1 ms up to its present.
+        const Turn waits = nextTurn(none, none, due(1012.0), 1000.0, 1.0, 1.0, true, 0.0, wake);
+        check(waits == Turn::Wait && std::fabs(wake - 1011.0) < 1e-9,
+              "the game's own picture is not shown before its place: the window waits until a turn's time before it");
+        check(nextTurn(none, none, due(1012.0), 1011.2, 1.0, 1.0, true, 0.0, wake) == Turn::Own,
+              "a turn's time before its place the game's own picture gets its turn");
+        check(nextTurn(due(1005.0), none, due(1012.0), 1004.5, 1.0, 1.0, true, 0.0, wake) == Turn::InBetween,
+              "an in-between picture due before the game's own picture goes first");
+        check(nextTurn(due(1017.0), none, due(1012.0), 1011.5, 1.0, 1.0, true, 0.0, wake) == Turn::Own,
+              "the game's own picture goes before the in-between pictures of the stretch after it");
+        check(nextTurn(due(1005.0), none, due(1012.0), 1012.1, 1.0, 1.0, true, 0.0, wake) == Turn::DropInBetween,
+              "a late in-between picture is left out when the place of the game's own picture after it has come");
+        check(nextTurn(due(1005.0), none, due(1012.0), 1007.0, 1.0, 1.0, true, 0.0, wake) == Turn::InBetween,
+              "a late in-between picture is still shown while the next picture's instant has not come (a display that follows)");
+        check(nextTurn(due(1005.0), due(1010.0), none, 1010.2, 1.0, 1.0, true, 0.0, wake) == Turn::DropInBetween,
+              "a late in-between picture is left out when the next in-between picture's instant has come");
+        Due atOnce;
+        atOnce.have = true; // no place: as soon as it is there
+        check(nextTurn(due(1005.0), none, atOnce, 1000.0, 1.0, 1.0, true, 0.0, wake) == Turn::Own,
+              "a game's own picture without a place is shown at once");
+        const Turn nothing = nextTurn(none, none, none, 1000.0, 1.0, 1.0, true, 0.0, wake);
+        check(nothing == Turn::Wait && wake == 0.0, "nothing waiting: the window waits for the next field");
+        // A fixed 240 Hz display: a picture is handed over in the refresh interval before its instant.
+        const double period = 1000.0 / 240.0, refresh = 1000.0 + period;
+        check(nextTurn(due(refresh), none, due(refresh), 1000.5, period, period, false, 0.0, wake) == Turn::InBetween,
+              "fixed rate: at the same refresh the in-between picture goes first (the later moment of the game)");
+        check(nextTurn(none, none, due(refresh), 1000.5, period, period, false, 0.0, wake) == Turn::Own,
+              "fixed rate: without an in-between picture for its refresh the game's own picture is shown there");
+        const Turn early = nextTurn(none, none, due(refresh), 999.0, period, period, false, 0.0, wake);
+        check(early == Turn::Wait && std::fabs(wake - 1000.0) < 1e-9,
+              "fixed rate: the game's own picture waits for the refresh interval before its refresh");
+        check(nextTurn(due(refresh), none, none, refresh + 0.1, period, period, false, 0.0, wake) == Turn::DropInBetween,
+              "fixed rate: an in-between picture whose instant has passed missed its refresh");
+        check(nextTurn(due(refresh), none, none, 1001.0, period, period, false, refresh, wake) == Turn::DropInBetween,
+              "fixed rate: an in-between picture for the refresh the game's own picture took is left out");
+        check(nextTurn(due(refresh + period), none, none, 1001.0, period, period, false, refresh, wake) == Turn::Wait,
+              "fixed rate: the in-between picture of the refresh after it keeps its turn");
+        // On a fixed-rate display the game's own picture is the picture of its refresh only where no in-between
+        // picture comes for it: its turn is as late in the refresh interval as a turn takes (here half a millisecond).
+        const Turn ownWaits = nextTurn(none, none, due(refresh), 1000.5, period, 0.5, false, 0.0, wake);
+        check(ownWaits == Turn::Wait && std::fabs(wake - (refresh - 0.5)) < 1e-9,
+              "fixed rate: the game's own picture waits for the end of the interval before its refresh (the in-between picture of that refresh can still come)");
+        check(nextTurn(none, none, due(refresh), refresh - 0.4, period, 0.5, false, 0.0, wake) == Turn::Own,
+              "fixed rate: at the interval's end, without an in-between picture, the game's own picture is shown");
+        check(nextTurn(due(refresh), none, due(refresh), 1000.5, period, 0.5, false, 0.0, wake) == Turn::InBetween,
+              "fixed rate: an in-between picture for that refresh goes as soon as it is there");
+    }
+    {
+        // Amendment v3.16: the graphics card's time for a piece of work, from the order in which it finished them.
+        // (Measured 2026-11-16 at 4X: the second in-between picture of a frame was finished 4.8 ms after the first,
+        // though it had been sent to the card long before the first was finished.)
+        CardClock card;
+        const double idle = card.add(1000.0, 1005.0);   // sent to an idle card: 5 ms
+        const double queued = card.add(1002.0, 1011.0); // sent while the card was busy: from the piece before it, 6 ms
+        const double later = card.add(1020.0, 1024.0);  // the card was idle again: from when it was sent, 4 ms
+        const double same = card.add(1020.5, 1024.0);   // finished with the piece before it: it took nothing more
+        check(std::fabs(idle - 5.0) < 1e-9 && std::fabs(queued - 6.0) < 1e-9 && std::fabs(later - 4.0) < 1e-9 && same == 0.0,
+              "the card's time for a piece: from when it was sent, or from when the piece before it was finished, whichever is later");
+        check(std::fabs(idle + queued + later + same - 15.0) < 1e-9, "the card's times of the pieces add up to no more than the time it was busy");
+        const double before = card.add(1021.0, 1023.0); // told late: it was finished before the piece told last
+        check(before == 0.0 && card.disordered() == 1u, "a piece told out of order takes nothing and is counted");
+        card.reset();
+        check(std::fabs(card.add(2000.0, 2003.0) - 3.0) < 1e-9 && card.disordered() == 0u, "after a reset the card's clock starts anew");
+    }
+    {
+        // Amendment v3.16: the game's own pictures presented in time are counted (a hiccup is over with one), and
+        // the card's times go from the window to the code that decides the count.
+        const uint64_t inTime = ownInTimeCount(), late = ownLateCount();
+        noteOwnShown(0.3, 20.0);  // at its place
+        noteOwnShown(-2.0, 20.0); // handed over before its refresh
+        noteOwnShown(7.0, 20.0);  // late
+        noteOwnShown(0.3, 0.0);   // no field length: not judged
+        check(ownInTimeCount() - inTime == 2u && ownLateCount() - late == 1u,
+              "the game's own pictures presented in time are counted, the late ones as before");
+        std::vector<double> own, pictures;
+        takeCardTimes(own, pictures);
+        own.clear();
+        pictures.clear();
+        noteCardOwn(4.5);
+        noteCardPicture(4.6);
+        noteCardPicture(4.8);
+        takeCardTimes(own, pictures);
+        const bool told = own.size() == 1u && own[0] == 4.5 && pictures.size() == 2u && pictures[0] == 4.6 && pictures[1] == 4.8;
+        takeCardTimes(own, pictures);
+        check(told && own.size() == 1u && pictures.size() == 2u, "the card's times are handed on once, oldest first");
     }
     std::printf("%s (%d failed)\n", failures ? "FAIL" : "PASS", failures);
     return failures ? 1 : 0;

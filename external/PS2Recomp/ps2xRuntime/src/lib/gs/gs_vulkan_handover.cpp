@@ -109,9 +109,40 @@ void VulkanGsHandover::finish(const Target &target, HandedPicture picture, bool 
     picture.height = target.image->get_height();
     std::lock_guard<std::mutex> lock(m_mutex);
     m_rules.ready(target.place, picture.field);
+    if (m_onSent && picture.done)
+    {
+        Sent sent;
+        sent.renderer = m_renderer;
+        sent.field = picture.field;
+        sent.order = picture.order;
+        sent.tag = picture.tag;
+        sent.sentMs = picture.sentMs;
+        sent.done = picture.done;
+        m_onSent(sent);
+    }
     m_places[target.place].picture = std::move(picture);
     ++m_counts.handed;
     m_counts.alsoRead += alsoRead ? 1u : 0u;
+}
+
+void VulkanGsHandover::onSent(std::function<void(const Sent &)> told)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_onSent = std::move(told);
+    m_watched.store(static_cast<bool>(m_onSent), std::memory_order_release);
+}
+
+void VulkanGsHandover::drawingSent(double sentMs, Vulkan::Fence done)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (!m_onSent || !done)
+        return;
+    Sent sent;
+    sent.renderer = m_renderer;
+    sent.sentMs = sentMs;
+    sent.done = std::move(done);
+    sent.drawing = true;
+    m_onSent(sent);
 }
 
 void VulkanGsHandover::abandon(const Target &target)

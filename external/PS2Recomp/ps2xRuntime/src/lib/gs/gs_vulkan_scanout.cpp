@@ -368,6 +368,8 @@ void presentVulkanGs(ParallelGS::GSInterface &gs, Vulkan::Device &device,
     {
         HandedPicture picture;
         picture.done = std::move(done);
+        // Amendment v3.16: called right after the send to the queue, which also sent everything that drew the picture.
+        picture.sentMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
         picture.displayWidth = displayWidth;
         picture.displayHeight = displayHeight;
         picture.displayFbp = displayFbp;

@@ -26,6 +26,8 @@ namespace ps2x::display_clock
     }
     // The first refresh strictly after `ms` (fixed rate, periodMs > 0).
     int64_t refreshAfter(const Grid &grid, double ms);
+    // The first refresh at or after `ms` (fixed rate, periodMs > 0).
+    int64_t refreshAtOrAfter(const Grid &grid, double ms);
 
     // A test display (hidden test runs have none): "60", "120", "144", "240" or any other rate in Hz: a fixed-rate
     // display whose refresh 0 is at `nowMs`; "follow" or "follow:<top rate in Hz>": a display that follows the
@@ -168,18 +170,69 @@ namespace ps2x::display_clock
         // not shown any more.
         double momentMs = 0.0;
     };
-    // Issue 049, amendment v3.14: how long after the field after its own began the window presents a field's own
-    // picture (the picture of the frame sent at a field's start is shown from the next field's start): the middle
-    // one of the last fifteen such times, so that one slow present does not move it. The time line of the
-    // in-between pictures takes it as its head start on a display that follows the window, so that they lie
-    // evenly between the game's own pictures as these are really shown.
-    // A present more than a quarter field later than that usual time, and a field whose own picture the window
-    // did not show at all, is the game's own picture held up: counted, for the code that decides how many
-    // in-between pictures a frame gets (`fieldMs`: the length of a field; 0: nothing is counted).
-    void noteLiveLag(double ms, double fieldMs = 0.0);
-    double liveLagMs();
+    // Issue 049, amendment v3.14: the game's own pictures (the picture of the frame sent at a field's start is
+    // there from the next field's start). Amendment v3.15 (approved 2026-11-16): each has its place on the time
+    // line like every other picture, and the window shows it there, never before.
+    //  - The earliest the window can show a field's own picture: how long after the field after its own began the
+    //    window could have handed it over (noteOwnReady), the middle one of the last fifteen such times, so that one
+    //    slow turn does not move it. On a display that follows the window the time line's head start is at least
+    //    that.
+    //  - The game's own picture held up: one that is presented more than a quarter field after its place
+    //    (noteOwnShown; `fieldMs`: the length of a field, 0: nothing is counted), and a field whose own picture the
+    //    window did not show at all (noteOwnLate). Counted, for the code that decides how many in-between pictures a
+    //    frame gets.
+    void noteOwnReady(double ms);
+    double ownEarliestMs();
+    void noteOwnShown(double lateMs, double fieldMs);
     void noteOwnLate(uint64_t pictures);
     uint64_t ownLateCount();
+    // Amendment v3.16, step 3: the game's own pictures that were presented in time (noteOwnShown, not late).
+    uint64_t ownInTimeCount();
+    // Amendment v3.16, step 2: the graphics card's times as the window measures them (CardClock, below), for the
+    // code that decides how many in-between pictures a frame gets: the card's time for the game's own drawing of
+    // one frame (all its pieces and its picture), and for one in-between picture. takeCardTimes gives what was
+    // noted since the last call, oldest first.
+    void noteCardOwn(double ms);
+    void noteCardPicture(double ms);
+    void takeCardTimes(std::vector<double> &own, std::vector<double> &pictures);
+    // The place on the time line of the own picture of the frame sent in field `field`: the instant it is to be
+    // on screen (the code that keeps the time line announces it when the frame is finished; the window takes it
+    // when the picture is there). A field without a place is shown as soon as it is there. Taking one forgets the
+    // places of the fields before it.
+    void announceOwn(uint64_t field, double atMs);
+    bool takeOwnPlace(uint64_t field, double &atMs);
+
+    // The window's next turn while pictures are timed (amendment v3.15): which picture is next, an in-between one
+    // or the game's own, and when. Pure: every time is passed in.
+    struct Due
+    {
+        bool have = false;
+        double atMs = 0.0; // the instant it is to be on screen (the game's own picture without a place: 0, at once)
+    };
+    enum class Turn
+    {
+        Wait,          // nothing is due yet: wake at `wakeMs` (0: nothing is waiting at all)
+        InBetween,     // this turn presents the first in-between picture
+        Own,           // this turn presents the game's own picture
+        DropInBetween, // the first in-between picture is left out; ask again
+    };
+    //  - `inBetween`: the first in-between picture the graphics card has finished; `after`: the one behind it;
+    //    `own`: the game's own picture that waits for its place.
+    //  - The pictures go in the order of their instants; at the same instant the in-between picture goes first
+    //    (it is the later moment of the game).
+    //  - An in-between picture's turn starts `leadMs` before its instant (what a turn takes up to its present; a
+    //    fixed-rate display: the refresh interval before the instant). The game's own picture's turn starts
+    //    `ownLeadMs` before its instant: on a fixed-rate display as late in the interval as a turn takes, because
+    //    there it is the picture of its refresh only where no in-between picture comes for that refresh
+    //    (measured 2026-11-16: shown at the interval's start it took the refresh from pictures that came a
+    //    moment later).
+    //  - Fixed rate: an in-between picture whose instant has passed missed its refresh, and so did one for the
+    //    refresh the last presented picture was for (`takenMs`). A display that follows: a late one is still shown,
+    //    unless the next picture's instant has come too (the next in-between picture's, or the game's own picture's
+    //    where that comes after it).
+    //  - The game's own picture is never left out here.
+    Turn nextTurn(const Due &inBetween, const Due &after, const Due &own, double nowMs, double leadMs, double ownLeadMs,
+                  bool follows, double takenMs, double &wakeMs);
     void announce(uint64_t tag, const Timed &timed);
     bool take(uint64_t tag, Timed &out);
     // Announced pictures for an instant at or after `atMs` are void (the time line moved on to a newer frame).
@@ -199,6 +252,27 @@ namespace ps2x::display_clock
     };
     void report(const Outcome &outcome);
     void takeOutcomes(std::vector<Outcome> &out);
+
+    // Issue 049, amendment v3.16 (approved 2026-11-16): the graphics card's time for one piece of work (a field's
+    // own picture with the frame's drawing behind it, or an in-between picture), from when each was sent to the card
+    // and when the card had finished it. The card works its pieces off one after the other, so a piece took it from
+    // when it was sent, or from when the piece before it was finished, whichever is later. Pure: no clock of its own.
+    class CardClock
+    {
+      public:
+        // A piece sent at `sentMs` and finished at `finishedMs`, told in the order the card finished them. Returns
+        // how long it took the card (never below zero). A piece told after one that finished later (two watchers
+        // tell their pieces on their own) is counted in disordered() and takes nothing: the sum of the times is
+        // never more than the time gone by.
+        double add(double sentMs, double finishedMs);
+        uint64_t disordered() const { return m_disordered; }
+        void reset();
+
+      private:
+        bool m_have = false;
+        double m_last = 0.0; // when the piece told last was finished
+        uint64_t m_disordered = 0u;
+    };
 
     // DW5XL-DEBUG PS2X_SMOOTH_TIMELINE=1: the time-line log lines the 049 test reads ([smooth:list], [smooth:shown],
     // [smooth:game], [smooth:rate], [smooth:missed]).

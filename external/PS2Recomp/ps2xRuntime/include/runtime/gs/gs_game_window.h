@@ -98,6 +98,16 @@ namespace ps2x::gs
         uint32_t width = 0u, height = 0u;
         uint32_t displayWidth = 0u, displayHeight = 0u;
         double finishedMs = 0.0; // when the graphics card had finished it (milliseconds on the PC's steady clock)
+        double sentMs = 0.0;     // amendment v3.16: when it was sent to the graphics card (0: not noted)
+    };
+
+    // Issue 049, amendment v3.16: a field's own picture and the graphics card: when it was sent to the card, with
+    // the frame's drawing behind it, and when the card had finished it (milliseconds on the PC's steady clock).
+    struct GameWindowFieldDone
+    {
+        uint64_t field = 0u, order = 0u;
+        double sentMs = 0.0, finishedMs = 0.0;
+        bool drawing = false; // step 2: not a field's picture but the game's own drawing the renderer sent (no field)
     };
 
     // What the graphics driver reports of a presented picture (issue 049 v3.12 step 5): when the window handed
@@ -190,6 +200,12 @@ namespace ps2x::gs
         // give out: for waking the loop that calls takeTimed. Empty: nobody is told.
         virtual void onTimedFinished(std::function<void()> finished) = 0;
         virtual void dropTimed(uint64_t id) = 0; // not presented: it goes back to the renderer
+        // Issue 049, amendment v3.16: from now on the window notes when the graphics card has finished each of the
+        // game's fields' pictures, whether it has taken the picture by then or not, on a thread of its own that only
+        // waits (as for the in-between pictures). false: no more.
+        virtual void watchFields(bool on) = 0;
+        // The fields' pictures the card has finished since the last call, oldest first, added to `out`.
+        virtual void takeFieldsFinished(std::vector<GameWindowFieldDone> &out) = 0;
         // As take(), with the in-between picture `id` as the one present() draws. `have` is false when the window
         // does not hold it. The field's own picture the window holds is untouched (shownPixels gives that one).
         virtual GameWindowShown takeTimedPicture(uint64_t id, const GameWindowLook &look) = 0;
