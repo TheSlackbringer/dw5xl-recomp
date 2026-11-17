@@ -28,12 +28,17 @@
 //      its wait, the answer is "unfinished" at once, without the card; the waiting thread's result is the answer
 //      afterwards; with nobody waiting the question goes to the card.
 // Amendment v3.10 (approved 2026-11-12): a picture's flush does not wait for the graphics card either.
+// Amendment v3.17 (approved 2026-11-17), fix 4: RT64's first test.
+//  14. a picture whose place on the time line has passed when its turn to start comes is not started: answered
+//      once, not drawn and skipped, nothing of it read, counted as skipped; one whose place is still ahead, or that
+//      has none, is drawn whole.
 //  13. a flush of the pictures' GS memory moves the device on to its next frame context only when that does not
 //      wait for the card (ps2x::gs::holdFrameContext); the game's memory moves on as before, whatever the card is
 //      doing; while another memory has work open neither moves on, and the card is not asked.
 #include "ps2_runtime.h"
 #include "runtime/gs/gs_frame_context.h"
 #include "runtime/gs/gs_read_ring.h"
+#include "runtime/ps2_display_clock.h"
 #include "runtime/ps2_picture_device.h"
 #include "runtime/state_archive.h"
 
@@ -527,6 +532,39 @@ void run()
         }
         seen.take();
         gsSide.setSideStartFn(nullptr);
+        device.waitIdle();
+        gsSide.waitIdle();
+    }
+
+    // 14
+    {
+        const uint64_t skippedBefore = device.totals().skipped;
+        ps2x::PictureDevice::Picture passed = picture(seen, 7u, body);
+        passed.notAfterMs = ps2x::display_clock::nowMs() - 5.0;   // its place was 5 ms ago
+        device.submit(std::move(passed));
+        check(seen.waitDone(1u), "14. a picture whose place has passed is answered");
+        device.waitIdle();
+        gsSide.waitIdle();
+        {
+            std::lock_guard<std::mutex> lock(seen.mutex);
+            check(seen.done.size() == 1u && !seen.done[0].drawn && seen.done[0].skipped && seen.gif.empty(),
+                  "14. it is not started: not drawn, skipped, nothing of it read");
+        }
+        check(device.totals().skipped == skippedBefore + 1u, "14. it is counted as skipped");
+        seen.take();
+        ps2x::PictureDevice::Picture ahead = picture(seen, 7u, body);
+        ahead.notAfterMs = ps2x::display_clock::nowMs() + 60000.0; // its place a minute ahead
+        device.submit(std::move(ahead));
+        device.submit(picture(seen, 7u, body));                    // no place given
+        check(seen.waitDone(2u), "14. pictures whose place is ahead, or that have none, are run");
+        gsSide.waitIdle();
+        {
+            std::lock_guard<std::mutex> lock(seen.mutex);
+            check(seen.done.size() == 2u && seen.done[0].drawn && !seen.done[0].skipped && seen.done[1].drawn &&
+                      seen.gif.size() == 2u * reference.size(),
+                  "14. they are drawn whole");
+        }
+        seen.take();
         device.waitIdle();
         gsSide.waitIdle();
     }

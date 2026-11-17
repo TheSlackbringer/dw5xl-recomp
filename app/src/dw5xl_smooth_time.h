@@ -161,198 +161,88 @@ namespace dw5xl::smooth
     //    the limit is one refresh (`period`) less there: that refresh is then within two game frames of the frame.
     double headStartFor(bool follows, double wanted, double earliest, double field, double period);
 
-    // Amendment v3.14 (approved 2026-11-15): how many in-between pictures a game frame gets is decided for every
-    // frame from what the last pictures cost, straight for the display's rate. It replaces the rate choice of
-    // v3.5 and v3.8 (levels climbed one by one; a level that did not fit waited 20 seconds to five minutes).
-    // The count in force, as worked out again on 2026-11-16 from the first runs in the game (there the count
-    // changed 14 times a second at 4X and twice a second at 1X: a single cut-off picture took one away for ten
-    // frames, and one slow picture switched all of them off until its time was forgotten):
-    //  - The first decision: as many as the display's rate asks for (no climb). When it is known what a picture
-    //    costs: no more than the pictures' device draws in nine tenths of a game frame by the highest cost a
-    //    picture had lately, and no more than can each be handed to the window before its instant, by the longest
-    //    time that took lately.
-    //  - Fewer at once: when the game lost its reserve in a frame at this count, or the window presented one of
-    //    the game's own pictures late or not at all (one fewer), and when a picture costs more than this count
-    //    has room for (as many as fit).
-    //    Amendment v3.15, step 5: right after the count was lowered, the game's own pictures coming late count as
-    //    lost pictures do (below) until one frame at the new count has gone by clean: one hiccup takes one picture
-    //    away. (Measured 2026-11-16 at 4X: they came late in a row while the graphics card worked off what the
-    //    higher count had left, each took a picture away, and the count was at none for 10 to 20 frames.) The
-    //    game itself held up counts at once, always.
-    //  - One fewer for lost pictures: when a picture was lost in kLost of the last kLostOf frames at this count
-    //    (a tenth). Lost: cut off (still being drawn when the next frame's pictures needed the device) or late (not
-    //    ready at its instant, so the window left it out). A single lost picture changes nothing: it costs that one
-    //    picture, and a frame at one fewer would have shown no more.
-    //  - One more only on evidence: the last kEvidence frames at this count, in a row, without a lost picture and
-    //    with the game's reserve kept; in the middle one of them room for the pictures a higher count adds, up to
-    //    the next frame's end from when the frame's last picture was ready (the graphics card's time is in
-    //    that; a picture needs what lay between two pictures, or its work on the device where that is more);
-    //    and the higher count's pictures each in time for their instants, by when those frames' pictures were
-    //    ready. (The middle one: a single tight frame is no more a hindrance than a single lost picture.)
-    //  - A raise has held when kLostOf frames at the higher count have gone by. One that is taken back before
-    //    that has failed, and the next raise to that count asks for twice the room (and so on): a count that does
-    //    not fit is not tried over and over. After a raise that held, or in another scene (a picture's cost has
-    //    changed by a tenth), one picture's room is asked for again. Amendment v3.15, step 5: the scene is read
-    //    from a picture's cost over the last second (kSceneCosts measurements), not from the last pictures:
-    //    measured 2026-11-16 at 4X, the cost went between 2.7 and 3.5 ms, so a failed raise was forgotten within a
-    //    second and tried again.
-    //  - At none there is nothing to measure. Then one picture is started every kEvidence-th frame, unless the
-    //    game was held up in the frame before; when it is shown and leaves room, the fewest pictures are made again
-    //    (it was in time: nothing is foretold from older pictures).
-    // Nothing here counts time: every step is taken on measurements of frames.
-    // The number is turned into the time line's terms: on a display that follows the window, that many in-between
-    // pictures a game frame beside the game's own picture, not faster than the display's top rate; on a
-    // fixed-rate display the smallest step between refreshes whose largest batch of a frame is that many (none
-    // when even the largest step that still shows the game's rate needs more).
+    // Amendment v3.17 (approved 2026-11-17): how many in-between pictures a game frame gets, decided for every frame
+    // the way Zelda 64: Recompiled's renderer (RT64) does it, from the measured times alone. It replaces the count of
+    // v3.14 to v3.16 and its lasting state (raises on ten clean frames, lowerings on five lost of fifty, a doubled
+    // room after a failed raise, scenes, growth figures, a measuring picture every tenth frame at none). Measured
+    // 2026-11-17 at 4X: with that state at none the graphics card idled, lowered its clock (2,475 to 1,401 MHz), took
+    // 1.4 to 1.75 times as long for the same drawing, and the count stayed at none from frame 478 to the run's end.
+    //  - Every frame asks for the display's full count: a picture for every refresh of a fixed-rate display, the top
+    //    rate of a display that follows the window; never more than the caller's own limit.
+    //  - Of those, as many as fit by the measured times: on the graphics card kShare of a game frame, less the card's
+    //    time for the game's own drawing, divided by its time for an in-between picture; on the pictures' device
+    //    kShare of a game frame divided by a picture's device time. Each time is the mean of what was measured in
+    //    the last kFrames game frames (the last such mean while nothing was measured).
+    //  - None only when the times leave no room for one picture.
+    //  - One fewer for the next decision only, when the game was held up or the window presented one of the game's
+    //    own pictures late or not at all (RT64's one-off reduction when its presenter fell behind).
+    //  - Nothing else is remembered from frame to frame.
+    // A picture whose place on the time line has passed when its turn to start comes is not started (the pictures'
+    // device, PictureDevice::Picture::notAfterMs); on a fixed-rate display the step is chosen for the frame (stepFor).
     class FrameBudget
     {
       public:
-        static constexpr double kShare = 0.9;   // of a game frame: the pictures' device has that long
-        static constexpr double kDecay = 0.98;  // the highest values lately: with each measurement they come down by this
-        static constexpr double kChanged = 0.9; // another scene: a picture's cost below this share, or above 1 / it
-        static constexpr int kEvidence = 10;    // frames a raise is decided from; a measuring picture every so many
-        static constexpr double kMostRoom = 64.0; // the room asked for doubles up to this many pictures' cost
-        static constexpr int kLostOf = 50;      // the last frames at a count that are looked at for lost pictures
-        static constexpr int kLost = 5;         // one fewer when a picture was lost in this many of them
-        static constexpr int kSceneCosts = 50;  // a picture's cost over this many measurements (a second) tells the scene
-        // Amendment v3.16, corrected with the owner's word (2026-11-16): the count is raised (and first decided)
-        // only when it fits the card in this share of the card's limit, and lowered only past the limit itself.
-        // Measured 2026-11-16 at 4X: the test battle's heavy part needs 17.9 ms of the 18 for two a frame; at one a
-        // frame the times said two fit by a hair, at two that they did not: raised and taken back six times in nine
-        // seconds.
-        static constexpr double kRaiseShare = 0.9;
-        static constexpr int kGrowthFrames = 20;      // frames at a raised count before its times are set against those at the raise
-        static constexpr double kMostGrowth = 2.0;    // a figure beyond this is not believed
+        static constexpr double kShare = 0.9; // of a game frame: the graphics card has that long, and so has the pictures' device
+        static constexpr int kFrames = 10;    // the times are the mean of the last this many game frames (0.2 s at 50)
 
-        // The display and the game; `most`: the caller's own limit of pictures a frame.
+        enum class Why { None, Display, Device, Card, HeldUp, OwnLate };
+
+        // The display and the game; `most`: the caller's own limit of pictures a frame. The same display while its
+        // times move by less than half a hundredth (2026-11-16: a real fixed-rate display's refresh time is measured
+        // from the driver's reports and moves in its fourth decimal all the time).
         void configure(bool follows, double displayPeriod, double fieldPeriod, int most);
-        // A picture's cost on its device as measured since the last frame (ms; the mean of the pictures done).
+        // A picture's time on its device, as measured since the last frame (ms; the mean of the pictures done).
         void cost(double ms);
-        // How long after a frame's end its first picture could be handed to the window, and how much later each
-        // further one (ms; `eachMs` below zero: the frame had one picture). One call per frame with pictures.
-        void ready(double firstMs, double eachMs);
-        // Amendment v3.16 (approved 2026-11-16): the graphics card's time (ms) for the game's own drawing of one
-        // frame, and for one in-between picture, as the window measured them (display_clock::CardClock). The
-        // count is only as high as the card has time for: nine tenths of a game frame, less the game's own
-        // drawing, divided by a picture's time, each the highest its smoothed value was lately. It works at once
-        // and both ways, as the limit by the pictures' device does: fewer when the scene gets heavier, and no raise
-        // beyond it. (Measured 2026-11-16 at 4X: a picture takes the card 4.5 ms in the light parts of the test
-        // battle and 6.5 ms in its heavy part, the game's own drawing about as long; a raise that did not count the
-        // game's own drawing was tried and taken back 14 times in 27 seconds.)
+        // The graphics card's time (ms) for the game's own drawing of one frame, and for one in-between picture, as
+        // the window measured them (display_clock::CardClock; v3.16).
         void cardOwn(double ms);
         void cardPicture(double ms);
-        double cardOwnHigh() const { return m_cardOwnHigh; }
-        double cardPictureHigh() const { return m_cardPictureHigh; }
-        // Amendment v3.16, with the owner's word of 2026-11-16 ("Do 1"): the count remembers what one more picture
-        // cost the card. A picture takes the card longer when one more is drawn in the frame (measured 2026-11-16
-        // at 4X: 9 to 16 % longer, more than the tenth a raise keeps to spare), so the times at the lower count
-        // say too little of the higher one. When the count has been raised, the card's smoothed times at the
-        // higher count are set against those at the raise: after kGrowthFrames frames there, or when the raise is
-        // taken back before that. The next raise to that count has to fit, with its room to spare, with the times
-        // that much longer. It is measured anew at every raise to the count, so a raise that holds puts a figure
-        // that was too high right; nothing else forgets it (it goes with the card's times, not with the scene).
-        double growthOwn(int count) const;     // how much longer the game's own drawing took at `count` than below it (1: not known)
-        double growthPicture(int count) const; // ... and an in-between picture
-        // Amendment v3.16, step 3: one of the game's own pictures was presented in time. A hiccup after a lowering
-        // is over with it (v3.15 had "one frame at the new count has gone by clean", which came after 20 ms while
-        // the game's own pictures were still late for about ten fields).
-        void ownInTime();
-        // A frame whose pictures are all accounted for.
-        struct Before
-        {
-            int started = 0;     // pictures it started
-            bool heldUp = false; // the game finished its next frame with less than its reserve, or missed its field
-            bool cutOff = false; // a picture was cut off: still being drawn when the next frame's needed the device
-            bool late = false;   // a picture was not ready at its instant: the window left it out
-            // Not a frame but a moment: the window presented a field's own picture late, or not at all. It is
-            // laid to the count of `turn` as a frame is in which the game was held up (the other fields but
-            // `started` and `turn` are not read).
-            bool ownLate = false;
-            double room = 0.0;   // how long before the next frame's end its last picture could be handed to the window (ms)
-            // How long after the frame's end its first picture could be handed to the window, and how much later
-            // each further one (ms; below zero: not known, or the frame had one picture).
-            double readyFirst = -1.0, readyEach = -1.0;
-            int turn = -1;       // turn() when the frame was decided: it speaks for that count only (-1: for today's)
-        };
-        // What such a frame tells. One call for each, oldest first, before the decision they are to count for.
-        void verdict(const Before &before);
-        // Decides this frame: the pictures the device may draw for it. `untilLine`: from now (the frame's end) to
-        // the start of the frame's stretch on the time line (ms).
-        int decide(double untilLine);
-        // Both: the frame before, then this frame's decision.
-        int frame(const Before &before, double untilLine)
-        {
-            verdict(before);
-            return decide(untilLine);
-        }
+        // The game was held up (Why::HeldUp), or the window presented one of the game's own pictures late or not at
+        // all (Why::OwnLate): the next decision is one fewer. Several before one decision are one.
+        void trouble(Why why);
+        // Decides this frame: the pictures it gets.
+        int decide();
 
-        int pictures() const { return m_pictures; }    // the last decision
-        bool measuring() const { return m_measuring; } // ... was a single measuring picture
-        int count() const { return m_count; }          // the count in force (below zero: nothing decided yet)
-        int turn() const { return m_turn; }            // goes up with every change of the count
+        int pictures() const { return m_pictures; } // the last decision
+        int count() const { return m_decided ? m_pictures : -1; } // ... below zero: nothing decided yet
         bool on() const { return m_pictures > 0; }
-        int step() const { return m_step; } // fixed rate: a new picture every step-th refresh
         int perFrame() const { return m_follows ? m_pictures : 0; } // following display: in-between pictures a frame
         int mostPictures() const; // what the display's rate asks of the device at most
-        double highCost() const { return m_high; }
-        double sceneCost() const { return m_scene; } // a picture's cost over the last second
-        bool settling() const { return m_settling; } // the count was lowered and no frame at it has gone by clean yet
-        double highReady() const { return m_readyFirst; }
-        // A raise to `count` asks for room for this many times the pictures it adds.
-        double roomAsked(int count) const { return count >= 0 && static_cast<size_t>(count) < m_factors.size() ? m_factors[static_cast<size_t>(count)] : 1.0; }
-        // Why the count last changed (for the log).
-        enum class Why { None, First, HeldUp, OwnLate, Lost, Cost, Evidence, Card };
-        Why why() const { return m_why; }
+        // Fixed rate: the largest step that still shows more pictures than the game makes (a picture every so many
+        // refreshes).
+        int largestStep() const;
+        double deviceTime() const { return m_device; }      // the means the last decision was made from (ms; 0: not known)
+        double cardOwnTime() const { return m_own; }
+        double cardPictureTime() const { return m_picture; }
+        Why why() const { return m_why; } // what decided the last count
         static const char *name(Why why);
 
       private:
+        // What was measured in the last kFrames frames: per frame its sum and how many.
+        struct Recent
+        {
+            std::deque<std::pair<double, int>> frames;
+            double last = 0.0;  // the last mean (0: nothing measured yet)
+            void add(double ms);
+            double close();     // the mean of the frames kept (or the last one), and a new frame begins
+        };
         int byDisplay() const;
-        int byCost() const;
-        int byCard(double share = 1.0) const;
-        int largestStep() const;
-        int batch(int step) const;
-        int settle(int count) const;
-        int stepOf(int count) const;
-        int above(int count) const;
-        int firstFit(int count, double untilLine) const;
-        bool inTime(int pictures, int step, double untilLine, double first, double each) const;
-        void lower(Why why);
-        void changed();
-        void recent(bool lost);
-        bool cardHasRoomFor(int count) const;
-        void learnGrowth();
-        bool m_configured = false, m_follows = false;
+        bool m_configured = false, m_follows = false, m_decided = false;
         double m_displayPeriod = 0.0, m_fieldPeriod = 0.0;
         int m_most = 1;
-        double m_mean = 0.0, m_high = 0.0; // a picture's cost: smoothed, and the highest lately
-        struct Growth { double own = 1.0, picture = 1.0; };
-        std::vector<Growth> m_growth;      // per count: how much longer the card's times were at it than below it
-        int m_growthFor = -1;              // the count the card's times are being measured at since its raise (-1: none)
-        int m_growthFrames = 0;            // ... for so many frames
-        double m_cardOwnAtRaise = 0.0, m_cardPictureAtRaise = 0.0; // ... against these, the times the raise was decided on
-        double m_cardOwnMean = 0.0, m_cardOwnHigh = 0.0;         // the card's time for the game's own drawing of a frame
-        double m_cardPictureMean = 0.0, m_cardPictureHigh = 0.0; // ... and for an in-between picture (0: not known)
-        std::deque<double> m_costs;        // the last kSceneCosts costs ...
-        double m_costSum = 0.0, m_scene = 0.0; // ... their sum and their mean: the scene
-        double m_readyFirst = -1.0, m_readyEach = 0.0; // the longest lately (below zero: not known)
-        double m_eachMean = 0.0;           // the time between two pictures of a frame, smoothed (0: not known)
-        int m_count = -1;                  // the count in force
-        int m_turn = 0;
-        Why m_why = Why::None;
-        std::deque<bool> m_recent;         // the last frames at this count: a picture was lost (newest last)
-        int m_lost = 0;                    // ... in so many of them
-        struct Evidence { double room, first, each; };
-        std::deque<Evidence> m_evidence;   // the last frames at this count in a row without trouble: their room, and
-                                           // when their pictures were ready
-        std::vector<double> m_factors;     // per count: the room a raise to it asks for, in the cost of the pictures it adds
-        bool m_raised = false;             // the count was raised and has not held kLostOf frames yet
-        double m_sceneAtLesson = 0.0;      // the scene's cost when a raise last failed (0: none to forget)
-        bool m_settling = false;           // lowered, and no frame at the new count has gone by clean yet
-        bool m_heldUp = false;             // a frame told of since the last decision had the game held up
-        int m_sinceMeasure = 0;
-        int m_pictures = 0, m_step = 1;
-        bool m_measuring = false;
+        Recent m_deviceTimes, m_ownTimes, m_pictureTimes;
+        double m_device = 0.0, m_own = 0.0, m_picture = 0.0;
+        bool m_reduce = false;
+        Why m_reduceWhy = Why::None, m_why = Why::None;
+        int m_pictures = 0;
     };
+
+    // Amendment v3.17, fix 2: on a fixed-rate display, the smallest step (a new picture every `step`-th refresh)
+    // whose pictures in this frame's stretch are no more than `pictures`, as the time line would make them (a copy
+    // of `line` is asked, with the arguments of the frame() call to come). When even `largest` gives more, `largest`
+    // (the caller keeps the last-due `pictures` of them).
+    int stepFor(const TimeLine &line, uint32_t number, double instant, double field, const Display &display, int pictures,
+                int largest);
 
     // Amendment v3.7 (P2.6a): a break in the game's own clock between two frames. The PS2 field clock shows it: a
     // field's number and its start no longer move together. Field `beforeField` began at `beforeStart`, field `field`

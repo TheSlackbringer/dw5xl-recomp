@@ -35,14 +35,16 @@
 // this frame's packets be read: the GS thread reads them one at a time between the game's own packets, the game's
 // first, while the pictures' VU1 goes on. A picture's read follows its last packet there.
 // "[smooth:device2] ..." every 250 frames.
-// Every picture the time line asks for is started; nothing is foretold (amendment v3.8). A picture not ready at its
-// instant is left out by the window; one still being drawn when the next frame's pictures need the device is cut
-// off there ("[smooth:cut]" with PS2X_SMOOTH_TIMELINE=1) and makes its frame one that "did not fit" for the rate
-// choice. The head start follows what pictures needed in two separate moments or in ten frames (HeadStartMeter).
+// Every picture the time line asks for is started; nothing is foretold (amendment v3.8), except that a picture whose
+// place has passed when its turn to start comes is not started ("[smooth:skip]"; v3.17, fix 4). A picture not ready
+// at its instant is left out by the window; one still being drawn when the next frame's pictures need the device is
+// cut off there ("[smooth:cut]" with PS2X_SMOOTH_TIMELINE=1). How many a frame gets is decided for each frame from the
+// measured times (FrameBudget, v3.17). The head start follows what pictures needed in two separate moments or in ten
+// frames (HeadStartMeter).
 // The game does not wait for the graphics card on a picture's behalf (amendment v3.9). A picture is cut off when
 // the three pictures before it are still unfinished on the card: asked on the GS thread before its first packet is
 // read (GifArbiter::setSideStartFn) and again at its read (GS::submitPictureRead says false); nothing waits at
-// either place. It counts as cut off for the count of pictures a frame gets (FrameBudget).
+// either place. The count of pictures a frame gets sees it only through the measured times (v3.17).
 //
 // ":read": each picture is also read out as an in-between picture (GS::submitPictureRead, right after its deflicker
 // packet), tagged with the field its frame's list was sent in and its number; it belongs to the next field, whose
@@ -298,7 +300,7 @@ double g_endFirstTagMs = 0.0, g_endLastTagMs = 0.0; // the tag times of the fram
 int g_step = 0, g_perFrame = 0, g_loggedStep = 0, g_loggedLevel = -2;   // > 0: PS2X_SMOOTH_STEP / PS2X_SMOOTH_PER_FRAME (a fixed rate)
 dw5xl::smooth::TimeLine g_line;
 dw5xl::smooth::HeadStartMeter g_meter;
-dw5xl::smooth::FrameBudget g_budget;               // amendment v3.14: how many pictures a frame gets, from measured cost
+dw5xl::smooth::FrameBudget g_budget;               // amendment v3.17: how many pictures a frame gets, decided for each frame from measured times
 struct Asked { uint64_t frames = 0, pictures = 0, own = 0, capped = 0, moved = 0, none = 0; };
 Asked g_asked;
 // A game frame as the choice of how many pictures needs it: complete once all its pictures are reported and the next list has come.
@@ -308,15 +310,15 @@ struct FrameNote {
     unsigned asked = 0, reported = 0;
     unsigned cutOff = 0;                            // v3.8: pictures cut off (still being drawn when the next frame's needed the device)
     unsigned late = 0;                              // v3.14: pictures the window left out (not ready at their instants)
-    int turn = -1;                                  // v3.14: FrameBudget::turn() when the frame was decided
-    int count = 0;                                  // v3.15: how many pictures a frame were decided for it (a measuring frame: 1)
+    unsigned skipped = 0;                           // v3.17: pictures not started, their place had passed
+    int count = 0;                                  // v3.15: how many pictures a frame were decided for it
     double firstStarted = 0.0, lastStarted = 0.0, firstQueued = 0.0;
     double firstReady = 0.0, lastReady = 0.0;       // v3.14: when its first and last picture could be handed to the window
     unsigned ready = 0;                             // ... of so many that were drawn
     double spareMs = 0.0;                           // the game's spare time when it sent this frame's list
 };
 std::deque<FrameNote> g_notes;
-struct Auto { uint64_t frames = 0, heldUp = 0, late = 0, shown = 0, past = 0, cutOff = 0, cutFrames = 0; double leastMargin = 1e18, marginSum = 0.0, costSum = 0.0, leastSpare = 1e18; uint64_t costs = 0; };
+struct Auto { uint64_t frames = 0, heldUp = 0, late = 0, shown = 0, past = 0, cutOff = 0, cutFrames = 0, skipped = 0; double leastMargin = 1e18, marginSum = 0.0, costSum = 0.0, leastSpare = 1e18; uint64_t costs = 0; };
 Auto g_auto;
 struct Built { uint64_t pictures = 0, objects = 0, bones = 0, cameraCopies = 0, unmatched = 0, jumped = 0, cuts = 0; double ms = 0.0; };
 Built g_built;
@@ -344,7 +346,6 @@ ClockWatch g_clock;
 // after it are judged like any others.
 bool g_outOfStep = false;
 uint64_t g_ownLateSeen = 0;                         // ps2x::display_clock::ownLateCount() at the last frame
-uint64_t g_ownInTimeSeen = 0;                       // v3.16: ... and ownInTimeCount()
 uint64_t g_lineFrom = 0;                            // the time line started (again) with this frame: older pictures are not measured
 uint64_t g_measureFrom = 0;                         // ... and the first frame with pictures after it is not either (cold caches)
 uint64_t g_deviceNs = 0, g_deviceCount = 0;         // the pictures' device's totals at the last frame (time, pictures)
@@ -763,7 +764,10 @@ void makePictures(uint8_t *ram, PS2Runtime *runtime, uint32_t list, bool tte, co
         picture.body = body;
         picture.tail = deflicker;
         picture.hashBody = g_device2Check && index == 0u;
-        picture.done = [runtime, shared = deviceFrame, tag, frame = g_newFrames, read = g_read,
+        // Amendment v3.17, fix 4: a picture whose place on the time line has passed when its turn to start comes
+        // is not started.
+        if (g_read && info && info->atMs > 0.0) picture.notAfterMs = info->atMs;
+        picture.done =[runtime, shared = deviceFrame, tag, frame = g_newFrames, read = g_read,
                         check = picture.hashBody](const ps2x::PictureDevice::Result &result) {
             if (check && result.drawn) deviceCheck(frame, false, 0u, result.bodyHash, result.bodyBytes);
             if (!read) return;
@@ -772,17 +776,18 @@ void makePictures(uint8_t *ram, PS2Runtime *runtime, uint32_t list, bool tte, co
             if (result.drawn && runtime->pictureGs().submitPictureRead(shared->captured, tag))
                 return;
             // Given up or dropped (the next frame's end or its page copy came first), cut off before its
-            // drawing or at its read (no place for its read): it is reported as not shown, so its frame's
-            // account closes.
+            // drawing or at its read (no place for its read), or not started because its place had passed
+            // (v3.17, fix 4): it is reported as not shown, so its frame's account closes.
             dc::Timed timed;
             if (!dc::take(tag, timed)) return;
             if (dc::logTimeline())
-                std::fprintf(stderr, "[smooth:cut] refresh=%lld at=%.3f frame=%u t=%.5f\n",
+                std::fprintf(stderr, "[smooth:%s] refresh=%lld at=%.3f frame=%u t=%.5f\n", result.skipped ? "skip" : "cut",
                              static_cast<long long>(timed.refresh), timed.atMs, timed.frame, timed.t);
             dc::Outcome outcome;
             outcome.timed = timed;
             outcome.startedMs = outcome.readyMs = dc::nowMs();
             outcome.givenUp = true;
+            outcome.skipped = result.skipped;
             dc::report(outcome);
         };
         runtime->pictureDevice().submit(std::move(picture));
@@ -896,13 +901,15 @@ void makePictures(uint8_t *ram, PS2Runtime *runtime, uint32_t list, bool tte, co
                     }
                     g_auto.shown += o.shown ? 1u : 0u;
                     g_auto.late += o.shown || o.givenUp ? 0u : 1u;
-                    g_auto.cutOff += o.givenUp ? 1u : 0u;
+                    g_auto.cutOff += o.givenUp && !o.skipped ? 1u : 0u;
+                    g_auto.skipped += o.skipped ? 1u : 0u;
                     for (FrameNote &note : g_notes) {
                         if (note.frame != o.timed.frame) continue;
                         if (note.reported == 0u || o.startedMs < note.firstStarted) note.firstStarted = o.startedMs;
                         if (note.reported == 0u || o.startedMs > note.lastStarted) note.lastStarted = o.startedMs;
                         if (note.reported == 0u || o.timed.queuedMs < note.firstQueued) note.firstQueued = o.timed.queuedMs;
-                        note.cutOff += o.givenUp ? 1u : 0u;
+                        note.cutOff += o.givenUp && !o.skipped ? 1u : 0u;
+                        note.skipped += o.skipped ? 1u : 0u;
                         note.late += o.shown || o.givenUp ? 0u : 1u;
                         if (!o.givenUp) {
                             const double ready = o.readyMs + o.handMs;
@@ -942,7 +949,8 @@ void makePictures(uint8_t *ram, PS2Runtime *runtime, uint32_t list, bool tte, co
                 g_deviceCount = count;
                 g_sideNs = sideNs;
             }
-            // What the frames that are complete now tell the count (amendment v3.14): each of them, oldest first.
+            // What the frames that are complete now tell, oldest first: for the count only whether the game was held up
+            // (amendment v3.17, fix 3: one fewer for the next decision); the rest is for the log.
             while (!g_notes.empty()) {
                 const FrameNote &note = g_notes.front();
                 const bool last = g_notes.size() == 1u;
@@ -968,26 +976,7 @@ void makePictures(uint8_t *ram, PS2Runtime *runtime, uint32_t list, bool tte, co
                 // pages are copied soon after.
                 f.room = note.reported == 0u ? fieldMs : nextList - note.lastStarted;
                 f.cost = g_pictureCost;
-                {
-                    // How long after the frame's end its pictures could be handed to the window.
-                    if (note.ready != 0u)
-                        g_budget.ready(note.firstReady - note.listMs,
-                                       note.ready > 1u ? (note.lastReady - note.firstReady) / static_cast<double>(note.ready - 1u) : -1.0);
-                    dw5xl::smooth::FrameBudget::Before told;
-                    told.started = static_cast<int>(note.asked);
-                    told.heldUp = f.heldUp;
-                    told.cutOff = f.cutOff;
-                    told.late = note.late != 0u;
-                    // Room for the count: up to the next frame's end from when the frame's last picture could be handed
-                    // to the window (the graphics card's time is in that; f.room ends where the picture left the device).
-                    told.room = note.ready != 0u ? nextList - note.lastReady : f.room;
-                    if (note.ready != 0u) {
-                        told.readyFirst = note.firstReady - note.listMs;
-                        if (note.ready > 1u) told.readyEach = (note.lastReady - note.firstReady) / static_cast<double>(note.ready - 1u);
-                    }
-                    told.turn = note.turn;
-                    g_budget.verdict(told);
-                }
+                if (f.heldUp) g_budget.trouble(dw5xl::smooth::FrameBudget::Why::HeldUp);
                 ++g_auto.frames;
                 g_auto.heldUp += held ? 1u : 0u;
                 g_auto.cutFrames += note.cutOff != 0u ? 1u : 0u;
@@ -1001,45 +990,14 @@ void makePictures(uint8_t *ram, PS2Runtime *runtime, uint32_t list, bool tte, co
                 g_notes.pop_front();
                 if (last) break;
             }
-            // Amendment v3.15 (approved 2026-11-16). Every picture has its place on the time line, the game's own
-            // included: the window shows each of them there, never before. So the line stands where the pictures need
-            // it (the measure of v3.8), on a display that follows the window at least where the game's own picture
-            // can be shown at its earliest, and never more than one game frame behind (smooth::headStartFor). It
-            // moves as v3.5 says; v3.14's "taken at once when far off" went with its reason (the line had to stand
-            // exactly where the game's own pictures were shown).
-            //  - What the pictures need: what the frames decided at the count in force, or a lower one, needed. A
-            //    count that was tried and taken back does not move the line.
-            //  - At none, and without such a measurement in the measure's window: nothing is held for pictures. The
-            //    line stands at the earliest; on a fixed-rate display a refresh ahead of that, as since v3.14. (A
-            //    measuring picture at none is one picture, the last-due of its frame: it says nothing of where a
-            //    count's first picture has to be. Measured 2026-11-16 on the fixed 240 Hz test display: followed at
-            //    none, the line ran 21 ms ahead, and the pictures of the next raise were late.)
-            //  - While the first measurements come in, the line takes a lower head start at once (the pictures are
-            //    ready early: no delay is kept for nothing). A higher one it always moves to slowly: the first late
-            //    pictures of a count that does not fit are no reason for a jump.
-            const double earliest = dc::ownEarliestMs();
-            double measured = 0.0;
-            const bool haveNeed = g_budget.count() > 0 && g_meter.fresh(listMs) && g_meter.wantedAt(g_budget.count(), measured);
-            const double needed = haveNeed ? measured : grid.follows ? earliest : earliest - grid.periodMs;
-            const double wantedHead = g_headFixed ? g_headStart
-                                      : dw5xl::smooth::headStartFor(grid.follows, needed, earliest, fieldMs, grid.periodMs);
-            g_line.setHeadStart(wantedHead, !g_headFixed && g_meter.warmingUp() && wantedHead < g_line.headStart());
-            // How many pictures this frame gets: decided now, from what the frames before told and the last pictures cost.
+            // How many pictures this frame gets (amendment v3.17): decided now, for this frame alone, from the times
+            // measured in the last frames; one fewer when the game was held up or its own picture came late.
             {
-                // The window presented one of the game's own pictures late, or missed a field: laid to the oldest frame
-                // whose pictures are not all accounted for (the pictures the graphics card had then), else to today's count.
-                const uint64_t ownLate = dc::ownLateCount(), ownInTime = dc::ownInTimeCount();
-                if (ownLate != g_ownLateSeen && !restart && g_newFrames >= g_judgeFrom) {
-                    dw5xl::smooth::FrameBudget::Before told;
-                    told.started = g_budget.pictures();
-                    told.ownLate = true;
-                    told.turn = g_notes.empty() ? -1 : g_notes.front().turn;
-                    g_budget.verdict(told);
-                } else if (ownInTime != g_ownInTimeSeen) {
-                    g_budget.ownInTime();           // v3.16, step 3: a hiccup is over with it
-                }
+                // The window presented one of the game's own pictures late, or missed a field.
+                const uint64_t ownLate = dc::ownLateCount();
+                if (ownLate != g_ownLateSeen && !restart && g_newFrames >= g_judgeFrom)
+                    g_budget.trouble(dw5xl::smooth::FrameBudget::Why::OwnLate);
                 g_ownLateSeen = ownLate;
-                g_ownInTimeSeen = ownInTime;
                 // Amendment v3.16, step 2: the graphics card's times, as the window measured them since the last frame.
                 std::vector<double> cardOwn, cardPictures;
                 dc::takeCardTimes(cardOwn, cardPictures);
@@ -1048,28 +1006,45 @@ void makePictures(uint8_t *ram, PS2Runtime *runtime, uint32_t list, bool tte, co
                     for (double ms : cardPictures) g_budget.cardPicture(ms);
                 }
             }
-            if (outOfStep) {
-                dw5xl::smooth::FrameBudget::Before told;   // the game was disturbed: as a frame in which it was held up
-                told.started = g_budget.pictures();
-                told.heldUp = true;
-                g_budget.verdict(told);
-            }
-            const int budget = g_budget.decide(instantMs + wantedHead - dc::nowMs());
+            if (outOfStep) g_budget.trouble(dw5xl::smooth::FrameBudget::Why::HeldUp);   // the game was disturbed
+            const int budget = g_budget.decide();
             const bool rateOn = g_step > 0 || g_perFrame > 0 || g_budget.on();
+            // Amendment v3.15 (approved 2026-11-16). Every picture has its place on the time line, the game's own
+            // included: the window shows each of them there, never before. So the line stands where the pictures need
+            // it (the measure of v3.8), on a display that follows the window at least where the game's own picture
+            // can be shown at its earliest, and never more than one game frame behind (smooth::headStartFor). It
+            // moves as v3.5 says; v3.14's "taken at once when far off" went with its reason (the line had to stand
+            // exactly where the game's own pictures were shown).
+            //  - What the pictures need: what the frames decided at this frame's count, or a lower one, needed
+            //    (v3.17, fix 6: the count in force is the frame's own). A higher count's needs do not move the line.
+            //  - At none, and without such a measurement in the measure's window: nothing is held for pictures. The
+            //    line stands at the earliest; on a fixed-rate display a refresh ahead of that, as since v3.14.
+            //  - While the first measurements come in, the line takes a lower head start at once (the pictures are
+            //    ready early: no delay is kept for nothing). A higher one it always moves to slowly: the first late
+            //    pictures of a count that does not fit are no reason for a jump.
+            const double earliest = dc::ownEarliestMs();
+            double measured = 0.0;
+            const bool haveNeed = budget > 0 && g_meter.fresh(listMs) && g_meter.wantedAt(budget, measured);
+            const double needed = haveNeed ? measured : grid.follows ? earliest : earliest - grid.periodMs;
+            const double wantedHead = g_headFixed ? g_headStart
+                                      : dw5xl::smooth::headStartFor(grid.follows, needed, earliest, fieldMs, grid.periodMs);
+            g_line.setHeadStart(wantedHead, !g_headFixed && g_meter.warmingUp() && wantedHead < g_line.headStart());
             if (g_loggedLevel != budget) {          // the pictures a frame from this frame on (0: none), when it changes
                 g_loggedLevel = budget;
                 if (dc::logTimeline())
-                    std::fprintf(stderr, "[smooth:level] frame=%llu level=%d of=%d%s why=%s cost=%.2f head=%.2f scene=%.2f room=%.0f "
-                                 "cardown=%.2f cardpicture=%.2f growth=%.2f/%.2f\n",
+                    std::fprintf(stderr, "[smooth:level] frame=%llu level=%d of=%d why=%s cost=%.2f head=%.2f cardown=%.2f "
+                                 "cardpicture=%.2f\n",
                                  static_cast<unsigned long long>(g_newFrames), budget, g_budget.mostPictures(),
-                                 g_budget.measuring() ? " measuring" : "",
-                                 dw5xl::smooth::FrameBudget::name(g_budget.why()), g_budget.highCost(), wantedHead,
-                                 g_budget.sceneCost(), g_budget.roomAsked(std::max(1, g_budget.count()) + 1),
-                                 g_budget.cardOwnHigh(), g_budget.cardPictureHigh(),
-                                 g_budget.growthOwn(std::max(1, g_budget.count()) + 1),
-                                 g_budget.growthPicture(std::max(1, g_budget.count()) + 1));
+                                 dw5xl::smooth::FrameBudget::name(g_budget.why()), g_budget.deviceTime(), wantedHead,
+                                 g_budget.cardOwnTime(), g_budget.cardPictureTime());
             }
-            g_line.setStep(g_step > 0 ? g_step : g_budget.step());
+            // Amendment v3.17, fix 2: on a fixed-rate display the smallest step whose pictures in this frame's
+            // stretch fit the count (the last-due are kept below when even the largest step gives more).
+            const int step = g_step > 0 ? g_step
+                             : grid.follows ? 1
+                                            : dw5xl::smooth::stepFor(g_line, static_cast<uint32_t>(g_newFrames), instantMs,
+                                                                     fieldMs, display, budget, g_budget.largestStep());
+            g_line.setStep(step);
             g_line.setPerFrame(g_perFrame > 0 ? g_perFrame : g_budget.perFrame());
             std::vector<dw5xl::smooth::Picture> asked;
             const double moved = g_line.frame(static_cast<uint32_t>(g_newFrames), instantMs, fieldMs, display, asked);
@@ -1086,13 +1061,13 @@ void makePictures(uint8_t *ram, PS2Runtime *runtime, uint32_t list, bool tte, co
                 g_asked.capped += asked.size() - g_copies;
                 asked.resize(g_copies);
             }
-            // No more than decided (a single measuring picture where a step's batch is two): the last-due are kept.
+            // No more than decided (where even the largest step gives more): the last-due are kept.
             if (g_step <= 0 && g_perFrame <= 0 && asked.size() > static_cast<size_t>(budget))
                 asked.erase(asked.begin(), asked.end() - budget);
             // On their own device the pictures are in nobody's way (v3.8, change 1): every picture the time line
-            // asks for is started and nothing is foretold. One that is not ready at its instant is left out by the
-            // window and tells the head start's measure what it needed; one still being drawn when the next
-            // frame's pictures need the device is cut off there (PictureDevice); both count as lost pictures (FrameBudget).
+            // asks for is started unless its place has passed when its turn comes (v3.17, fix 4). One that is not
+            // ready at its instant is left out by the window and tells the head start's measure what it needed; one
+            // still being drawn when the next frame's pictures need the device is cut off there (PictureDevice).
             ++g_asked.frames;
             g_asked.none += asked.empty() ? 1u : 0u;
             if (!asked.empty() && g_loggedStep != (grid.follows ? -g_line.perFrame() : g_line.step())) {
@@ -1108,7 +1083,6 @@ void makePictures(uint8_t *ram, PS2Runtime *runtime, uint32_t list, bool tte, co
                 note.listMs = listMs;
                 note.asked = static_cast<unsigned>(asked.size());
                 note.spareMs = spareMs;
-                note.turn = g_budget.turn();
                 note.count = budget;
                 g_notes.push_back(note);
             }
@@ -1140,11 +1114,9 @@ void makePictures(uint8_t *ram, PS2Runtime *runtime, uint32_t list, bool tte, co
             }
             if (g_auto.frames >= 250u) {
                 const double with = static_cast<double>(std::max<uint64_t>(g_auto.costs, 1u));
-                // "0 not started for lack of room": the count stays in the line for the scripts that read it. No
-                // picture is kept from starting, so it is always 0.
                 std::fprintf(stderr, "[smooth:auto] %llu frames: level %d of %d (%s%d), head start %.2f ms (wanted %.2f, one "
                              "picture needed %.2f at most%s); "
-                             "pictures shown %llu, too late %llu, 0 not started for lack of room, %llu cut off in "
+                             "pictures shown %llu, too late %llu, %llu not started (their place had passed), %llu cut off in "
                              "%llu frames; the game held up in "
                              "%llu frames; a frame's last picture left "
                              "the device %.2f ms before the next field began on average (%.2f at least, %llu frames past it); a "
@@ -1155,7 +1127,7 @@ void makePictures(uint8_t *ram, PS2Runtime *runtime, uint32_t list, bool tte, co
                              grid.follows ? g_line.perFrame() : g_line.step(), g_line.headStart(), g_meter.wanted(),
                              g_meter.largest(),
                              g_headFixed ? ", fixed by a switch" : "", static_cast<unsigned long long>(g_auto.shown),
-                             static_cast<unsigned long long>(g_auto.late),
+                             static_cast<unsigned long long>(g_auto.late), static_cast<unsigned long long>(g_auto.skipped),
                              static_cast<unsigned long long>(g_auto.cutOff), static_cast<unsigned long long>(g_auto.cutFrames),
                              static_cast<unsigned long long>(g_auto.heldUp),
                              g_auto.marginSum / with, g_auto.costs ? g_auto.leastMargin : 0.0,

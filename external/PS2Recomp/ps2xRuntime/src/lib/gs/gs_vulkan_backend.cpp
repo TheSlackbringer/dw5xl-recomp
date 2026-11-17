@@ -412,6 +412,54 @@ struct GSVulkanBackend::Impl
     bool dirty = false;
     uint64_t draws = 0;
     uint64_t gpuPresentations = 0, convertedPresentations = 0;
+    // Issue 049, amendment v3.14 step 7 (approved 2026-11-15): where the graphics card's time goes. DW5XL-DEBUG
+    // PS2X_CARD_STAGES=1 switches on the renderer's own timers for this memory (paraLLEl-GS's debug mode; patch 0009
+    // adds the page copy) and writes their sums about once a second, with the pictures scanned out and the draws in
+    // that time:
+    //   [card:stages] memory=<game|pictures> at=<steady ms> span=<ms> pictures=<n> draws=<n> <stage>=<ms> ... sum=<ms>
+    // A stage's time is the card's from its first to its last command; stages of the two memories can overlap on
+    // the card. The renderer reads its timers when they have finished, so a span holds what finished in it.
+    struct CardStages
+    {
+        bool on = false;
+        const char *name = "";
+        double fromMs = 0.0;
+        std::array<double, static_cast<size_t>(ParallelGS::TimestampType::Count)> last{};
+        uint64_t pictures = 0u, draws = 0u;
+    } stages;
+    // Caller holds access().
+    void stagesReport()
+    {
+        if (!stages.on)
+            return;
+        const double nowMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        if (stages.fromMs == 0.0)
+            stages.fromMs = nowMs;
+        if (nowMs - stages.fromMs < 1000.0)
+            return;
+        static const char *const names[] = {"sync", "vramcopy", "palette", "upload", "setup",
+                                            "binning", "shading", "readback", "vsync", "pagecopy"};
+        char line[640];
+        int at = std::snprintf(line, sizeof(line), "[card:stages] memory=%s at=%.3f span=%.3f pictures=%llu draws=%llu",
+                               stages.name, nowMs, nowMs - stages.fromMs, static_cast<unsigned long long>(stages.pictures),
+                               static_cast<unsigned long long>(draws - stages.draws));
+        double sum = 0.0;
+        for (size_t i = 0; i < stages.last.size() && at > 0 && static_cast<size_t>(at) < sizeof(line); ++i)
+        {
+            const double total = gs.get_accumulated_timestamps(static_cast<ParallelGS::TimestampType>(i)) * 1000.0;
+            const double spent = total - stages.last[i];
+            stages.last[i] = total;
+            sum += spent;
+            at += std::snprintf(line + at, sizeof(line) - static_cast<size_t>(at), " %s=%.3f",
+                                i < sizeof(names) / sizeof(names[0]) ? names[i] : "other", spent);
+        }
+        if (at > 0 && static_cast<size_t>(at) < sizeof(line))
+            std::snprintf(line + at, sizeof(line) - static_cast<size_t>(at), " sum=%.3f\n", sum);
+        std::fputs(line, stderr);
+        stages.fromMs = nowMs;
+        stages.pictures = 0u;
+        stages.draws = draws;
+    }
     std::atomic<uint32_t> currentScale{1};
     std::atomic<uint32_t> aaSamples{1};
     // The player's anti-aliasing choice (F3): samples per output pixel, on top
@@ -517,6 +565,16 @@ struct GSVulkanBackend::Impl
         if (!gs.init(&device, opts))
             throw std::runtime_error("Vulkan device lacks paraLLEl-GS features");
         gs.set_smooth_sprites(outputScale > 1u);   // DW5XL issue 047: 1x stays on the native grid
+        if (const char *timers = std::getenv("PS2X_CARD_STAGES"); timers && *timers && *timers != '0')
+        {
+            // DW5XL-DEBUG (issue 049 v3.14 step 7): the renderer's timers; everything else of its debug mode as default.
+            ParallelGS::DebugMode mode{};
+            mode.timestamps = true;
+            gs.set_debug_mode(mode);
+            stages.on = true;
+            stages.name = like ? "pictures" : "game";
+            std::fprintf(stderr, "[card:stages] memory=%s the renderer's timers on\n", stages.name);
+        }
         scanout.Initialize(snapshot.data(), vramBytes);
         const auto &gpu = device.get_gpu_properties();
         if (gpu.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU)
@@ -925,6 +983,8 @@ bool GSVulkanBackend::SubmitPictureRead(const GSPresentationRequest &request)
         return false;
     }
     p.dirty = false;
+    ++p.stages.pictures; // DW5XL-DEBUG PS2X_CARD_STAGES
+    p.stagesReport();
     return true;
 }
 
@@ -1028,6 +1088,8 @@ bool GSVulkanBackend::PresentInto(const GSPresentationRequest &request, Presenta
         p.dirty = false;
         gpuScanout = true;
         ++p.gpuPresentations;
+        ++p.stages.pictures; // DW5XL-DEBUG PS2X_CARD_STAGES
+        p.stagesReport();
     }
     catch (const std::exception &error)
     {
@@ -1086,6 +1148,8 @@ bool GSVulkanBackend::SubmitFieldScanout(const GSPresentationRequest &request)
     }
     p.dirty = false;
     ++p.gpuPresentations;
+    ++p.stages.pictures; // DW5XL-DEBUG PS2X_CARD_STAGES
+    p.stagesReport();
     return true;
 }
 bool GSVulkanBackend::CollectFieldScanouts(PresentationFrame &out, uint64_t waitForField, uint64_t maxField)

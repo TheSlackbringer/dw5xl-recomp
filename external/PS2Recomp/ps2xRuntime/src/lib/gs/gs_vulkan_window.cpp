@@ -493,6 +493,9 @@ namespace
             const auto acquired = std::chrono::steady_clock::now();
             Vulkan::Device &device = m_wsi.get_device();
             auto cmd = device.request_command_buffer();
+            PassTimer passTimer; // DW5XL-DEBUG PS2X_CARD_STAGES
+            if (m_cardStages)
+                passTimer.from = cmd->write_timestamp(VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT);
             uploadMemory(*cmd);
             prepareOverlays(*cmd, overlays);
             Vulkan::RenderPassInfo pass = device.get_swapchain_render_pass(Vulkan::SwapchainRenderPass::ColorOnly);
@@ -506,7 +509,15 @@ namespace
             drawPicture(*cmd, look, targetWidth, targetHeight, shown, m_presentTimed ? &m_timedNext : nullptr);
             drawOverlays(*cmd, overlays);
             cmd->end_render_pass();
+            if (m_cardStages)
+            {
+                passTimer.to = cmd->write_timestamp(VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT);
+                if (passTimer.from && passTimer.to)
+                    m_passTimers.push_back(std::move(passTimer));
+            }
             device.submit(cmd);
+            if (m_cardStages)
+                notePassTimes(device);
             // The in-between picture presented before this one goes back to the renderer: the last command buffer
             // that drew it was sent in an earlier turn.
             if (m_timedShown && m_pictureLink)
@@ -1634,6 +1645,46 @@ namespace
         bool m_renewAsked = false;
         uint32_t m_answeredTurns = 0u;
         bool m_reportsOn = false;
+        // Issue 049, amendment v3.14 step 7 (approved 2026-11-15). DW5XL-DEBUG PS2X_CARD_STAGES=1: the graphics card's
+        // time for the window's own pass of each turn (the picture drawn into the swap chain image, SHARPEN, the
+        // overlays), from the card's timers, summed about once a second:
+        //   [card:window] at=<steady ms> span=<ms> turns=<n> pass=<ms> longest=<ms>
+        // The first timer is written when the card has finished everything sent before the pass.
+        struct PassTimer
+        {
+            Vulkan::QueryPoolHandle from, to;
+        };
+        const bool m_cardStages = [] {
+            const char *timers = std::getenv("PS2X_CARD_STAGES");
+            return timers && *timers && *timers != '0';
+        }();
+        std::deque<PassTimer> m_passTimers;
+        double m_passFromMs = 0.0, m_passSum = 0.0, m_passLongest = 0.0;
+        uint64_t m_passTurns = 0u;
+        void notePassTimes(Vulkan::Device &device)
+        {
+            while (!m_passTimers.empty() && m_passTimers.front().from->is_signalled() && m_passTimers.front().to->is_signalled())
+            {
+                const double ms = device.convert_device_timestamp_delta(m_passTimers.front().from->get_timestamp_ticks(),
+                                                                       m_passTimers.front().to->get_timestamp_ticks()) * 1000.0;
+                m_passSum += ms;
+                m_passLongest = std::max(m_passLongest, ms);
+                ++m_passTurns;
+                m_passTimers.pop_front();
+            }
+            while (m_passTimers.size() > 256u)
+                m_passTimers.pop_front(); // never read: not counted
+            const double nowMs = steadyMs();
+            if (m_passFromMs == 0.0)
+                m_passFromMs = nowMs;
+            if (nowMs - m_passFromMs < 1000.0)
+                return;
+            std::fprintf(stderr, "[card:window] at=%.3f span=%.3f turns=%llu pass=%.3f longest=%.3f\n", nowMs,
+                         nowMs - m_passFromMs, static_cast<unsigned long long>(m_passTurns), m_passSum, m_passLongest);
+            m_passFromMs = nowMs;
+            m_passSum = m_passLongest = 0.0;
+            m_passTurns = 0u;
+        }
         std::deque<GameWindowReport> m_called;
         std::deque<GameWindowReport> m_reports;
         uint64_t m_lastReported = 0u;

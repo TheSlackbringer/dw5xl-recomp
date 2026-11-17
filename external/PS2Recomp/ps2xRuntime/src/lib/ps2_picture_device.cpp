@@ -1,5 +1,6 @@
 // DW5XL (issue 049, amendment v3.7): the pictures' own VIF1/VU1 device. See the header.
 #include "runtime/ps2_picture_device.h"
+#include "runtime/ps2_display_clock.h"
 #include "runtime/ps2_memory.h"
 #include "ThreadNaming.h"
 
@@ -222,16 +223,21 @@ namespace ps2x
             }
             m_busy = true;
             lock.unlock();
-            if (start)
+            // Amendment v3.17, fix 4 (RT64's first test): a picture whose place has passed when its turn to start
+            // comes is not started.
+            const bool passed = start && picture.notAfterMs > 0.0 && display_clock::nowMs() > picture.notAfterMs;
+            if (start && !passed)
             {
                 run(picture, *start);
             }
             else
             {
+                Result result;
+                result.skipped = passed;
                 if (picture.done)
-                    picture.done(Result{});
+                    picture.done(result);
                 std::lock_guard<std::mutex> count(m_mutex);
-                ++m_totals.givenUp;
+                ++(passed ? m_totals.skipped : m_totals.givenUp);
             }
             start.reset();
             lock.lock();

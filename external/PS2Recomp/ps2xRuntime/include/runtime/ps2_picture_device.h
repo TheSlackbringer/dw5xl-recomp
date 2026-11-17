@@ -57,6 +57,7 @@ namespace ps2x
         struct Result
         {
             bool drawn = false;      // every packet of the picture is in the GS; false: it was given up or dropped
+            bool skipped = false;    // not drawn because its place had passed when its turn came (Picture::notAfterMs)
             uint64_t bodyHash = 0;   // Picture::hashBody: the body's packets (GifStreamHash) and their bytes
             uint64_t bodyBytes = 0;
         };
@@ -66,6 +67,10 @@ namespace ps2x
             uint64_t frame = 0;
             std::vector<uint8_t> head, body, tail;
             bool hashBody = false;
+            // Issue 049, amendment v3.17, fix 4 (RT64's first test): above zero, the picture's place on the time line
+            // (display_clock::nowMs() time). A picture whose place has passed when its turn to start comes is not
+            // started: answered not drawn and skipped, nothing of it made.
+            double notAfterMs = 0.0;
             // Called once. Drawn: on the GS side right after the picture's last packet (the place for its read).
             // Not drawn: on the thread that gave it up or dropped it.
             std::function<void(const Result &)> done;
@@ -100,6 +105,7 @@ namespace ps2x
         {
             uint64_t pictures = 0; // their VIF1/VU1 work was done and every packet left for the GS side
             uint64_t givenUp = 0;  // given up in or before that work, or refused there
+            uint64_t skipped = 0;  // not started: their place had passed when their turn came (v3.17)
             uint64_t dropped = 0;  // of `pictures`: dropped on the GS side
             uint64_t workNs = 0;   // VIF1 and VU1 (the pictures counted in `pictures`)
             uint64_t bytes = 0;    // their GIF bytes

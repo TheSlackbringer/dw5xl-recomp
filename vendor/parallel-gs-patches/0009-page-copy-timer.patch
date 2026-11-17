@@ -1,0 +1,47 @@
+The page copy between two GS memories gets the renderer's card timer (DW5XL-DEBUG)
+
+DW5XL issue 049, amendment v3.14 step 7 (approved 2026-11-15): where the graphics card's time goes for an in-between
+picture. GSRenderer::copy_pages_from (patch 0007) writes a timer pair around its copies when the renderer's timers are
+on (DebugMode::timestamps), under a new TimestampType::PageCopy, so get_accumulated_timestamps() reports the copy
+beside the renderer's other stages. Nothing changes while the timers are off.
+
+Applies on top of 0001-0008.
+
+diff --git a/gs/gs_renderer.cpp b/gs/gs_renderer.cpp
+--- a/gs/gs_renderer.cpp
++++ b/gs/gs_renderer.cpp
+@@ -366,6 +366,10 @@
+ 	cmd->barrier(VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_WRITE_BIT,
+ 	             VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT);
+ 	num_slices = std::min<uint32_t>(num_slices, uint32_t(buffers.gpu->get_create_info().size / 2 / vram_size));
++	// DW5XL issue 049 (patch 0009): the card's time for the copy, with the renderer's other timers.
++	Vulkan::QueryPoolHandle start_ts, end_ts;
++	if (enable_timestamps)
++		start_ts = cmd->write_timestamp(VK_PIPELINE_STAGE_2_COPY_BIT);
+ 	for (uint32_t slice = 0; slice < num_slices; slice++)
+ 	{
+ 		for (auto &range : ranges)
+@@ -376,6 +380,11 @@
+ 	}
+ 	cmd->copy_buffer(*buffers.clut, VkDeviceSize(clut_instance) * CLUTSize,
+ 	                 *source.buffers.clut, VkDeviceSize(source_clut) * CLUTSize, CLUTSize);
++	if (enable_timestamps)
++	{
++		end_ts = cmd->write_timestamp(VK_PIPELINE_STAGE_2_COPY_BIT);
++		timestamps.push_back({ TimestampType::PageCopy, std::move(start_ts), std::move(end_ts) });
++	}
+ 	cmd->barrier(VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+ 	             VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT);
+ 	cmd->end_region();
+diff --git a/gs/gs_renderer.hpp b/gs/gs_renderer.hpp
+--- a/gs/gs_renderer.hpp
++++ b/gs/gs_renderer.hpp
+@@ -80,6 +80,8 @@
+ 	Shading,
+ 	Readback,
+ 	VSync,
++	// DW5XL issue 049 (patch 0009): the copy of pages from a second GS memory (copy_pages_from).
++	PageCopy,
+ 	Count
+ };
+ 
