@@ -110,45 +110,4 @@ std::string label(const Value &value)
 {
     return value.kind == Kind::Unlocked ? std::string("UNLOCKED") : std::to_string(value.hz);
 }
-
-Grid gridFor(const Value &value, const smooth::Display &real, double fieldMs)
-{
-    Grid g;
-    if (value.kind == Kind::Number && value.hz <= kOriginal)
-        return g;                                     // 50: the game's own pictures only
-    g.on = true;
-    g.display = real;
-    if (!(fieldMs > 0.0))
-        fieldMs = 1000.0 / kOriginal;
-    // pictures a game frame for a rate: its share of the frame, rounded up (a stretch may hold one more)
-    const auto mostFor = [fieldMs](double hz) {
-        return std::clamp(static_cast<int>(std::ceil(hz * fieldMs / 1000.0 - 1e-9)), 1, kMostUnlocked);
-    };
-    const double realHz = real.period > 0.0 ? 1000.0 / real.period : 0.0;
-    if (value.kind == Kind::Unlocked && real.follows) {
-        g.display.period = 0.0;                       // no top rate: as many as the PC draws
-        g.most = kMostUnlocked;
-        return g;
-    }
-    if (value.kind == Kind::Unlocked || value.kind == Kind::Screen) {
-        g.most = realHz > 0.0 ? mostFor(realHz) : kMostUnlocked;
-        return g;
-    }
-    // a number
-    g.most = mostFor(value.hz);
-    if (!real.follows && real.period > 0.0) {
-        const double steps = realHz / value.hz;      // refreshes between two pictures
-        const int whole = static_cast<int>(std::lround(steps));
-        if (whole >= 1 && std::fabs(steps - whole) < 0.02) {
-            g.smallest = whole;                       // a whole step of this display (240 / 80 = 3)
-            return g;
-        }
-    }
-    // not a whole step of a fixed-rate display (60 on 144 Hz), or a display that follows the window: a grid of that
-    // many places a second from the display's refresh 0
-    g.display.follows = false;
-    g.display.period = 1000.0 / value.hz;
-    g.display.origin = real.follows ? 0.0 : real.origin;
-    return g;
-}
 }

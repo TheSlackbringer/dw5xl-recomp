@@ -6,10 +6,12 @@
 //  - reports that name their refresh (X11 Present events) give the system's own refresh numbers.
 #include "runtime/ps2_display_clock.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <string>
+#include <vector>
 
 using namespace ps2x::display_clock;
 
@@ -328,59 +330,8 @@ int main()
         check(!none && have && once && later && passed && kept && voided && !takeOwnPlace(105u, at),
               "the game's own picture's place: taken once by its field; a field passed over is forgotten; void when the line moves on");
     }
-    {
-        // Amendment v3.15: the window's next turn. The game's own picture waits for its place like every other
-        // picture; the pictures go in the order of their instants.
-        const auto due = [](double at) { Due d; d.have = true; d.atMs = at; return d; };
-        const Due none;
-        double wake = -1.0;
-        // A display that follows the window; a turn takes 1 ms up to its present.
-        const Turn waits = nextTurn(none, none, due(1012.0), 1000.0, 1.0, 1.0, true, 0.0, wake);
-        check(waits == Turn::Wait && std::fabs(wake - 1011.0) < 1e-9,
-              "the game's own picture is not shown before its place: the window waits until a turn's time before it");
-        check(nextTurn(none, none, due(1012.0), 1011.2, 1.0, 1.0, true, 0.0, wake) == Turn::Own,
-              "a turn's time before its place the game's own picture gets its turn");
-        check(nextTurn(due(1005.0), none, due(1012.0), 1004.5, 1.0, 1.0, true, 0.0, wake) == Turn::InBetween,
-              "an in-between picture due before the game's own picture goes first");
-        check(nextTurn(due(1017.0), none, due(1012.0), 1011.5, 1.0, 1.0, true, 0.0, wake) == Turn::Own,
-              "the game's own picture goes before the in-between pictures of the stretch after it");
-        check(nextTurn(due(1005.0), none, due(1012.0), 1012.1, 1.0, 1.0, true, 0.0, wake) == Turn::DropInBetween,
-              "a late in-between picture is left out when the place of the game's own picture after it has come");
-        check(nextTurn(due(1005.0), none, due(1012.0), 1007.0, 1.0, 1.0, true, 0.0, wake) == Turn::InBetween,
-              "a late in-between picture is still shown while the next picture's instant has not come (a display that follows)");
-        check(nextTurn(due(1005.0), due(1010.0), none, 1010.2, 1.0, 1.0, true, 0.0, wake) == Turn::DropInBetween,
-              "a late in-between picture is left out when the next in-between picture's instant has come");
-        Due atOnce;
-        atOnce.have = true; // no place: as soon as it is there
-        check(nextTurn(due(1005.0), none, atOnce, 1000.0, 1.0, 1.0, true, 0.0, wake) == Turn::Own,
-              "a game's own picture without a place is shown at once");
-        const Turn nothing = nextTurn(none, none, none, 1000.0, 1.0, 1.0, true, 0.0, wake);
-        check(nothing == Turn::Wait && wake == 0.0, "nothing waiting: the window waits for the next field");
-        // A fixed 240 Hz display: a picture is handed over in the refresh interval before its instant.
-        const double period = 1000.0 / 240.0, refresh = 1000.0 + period;
-        check(nextTurn(due(refresh), none, due(refresh), 1000.5, period, period, false, 0.0, wake) == Turn::InBetween,
-              "fixed rate: at the same refresh the in-between picture goes first (the later moment of the game)");
-        check(nextTurn(none, none, due(refresh), 1000.5, period, period, false, 0.0, wake) == Turn::Own,
-              "fixed rate: without an in-between picture for its refresh the game's own picture is shown there");
-        const Turn early = nextTurn(none, none, due(refresh), 999.0, period, period, false, 0.0, wake);
-        check(early == Turn::Wait && std::fabs(wake - 1000.0) < 1e-9,
-              "fixed rate: the game's own picture waits for the refresh interval before its refresh");
-        check(nextTurn(due(refresh), none, none, refresh + 0.1, period, period, false, 0.0, wake) == Turn::DropInBetween,
-              "fixed rate: an in-between picture whose instant has passed missed its refresh");
-        check(nextTurn(due(refresh), none, none, 1001.0, period, period, false, refresh, wake) == Turn::DropInBetween,
-              "fixed rate: an in-between picture for the refresh the game's own picture took is left out");
-        check(nextTurn(due(refresh + period), none, none, 1001.0, period, period, false, refresh, wake) == Turn::Wait,
-              "fixed rate: the in-between picture of the refresh after it keeps its turn");
-        // On a fixed-rate display the game's own picture is the picture of its refresh only where no in-between
-        // picture comes for it: its turn is as late in the refresh interval as a turn takes (here half a millisecond).
-        const Turn ownWaits = nextTurn(none, none, due(refresh), 1000.5, period, 0.5, false, 0.0, wake);
-        check(ownWaits == Turn::Wait && std::fabs(wake - (refresh - 0.5)) < 1e-9,
-              "fixed rate: the game's own picture waits for the end of the interval before its refresh (the in-between picture of that refresh can still come)");
-        check(nextTurn(none, none, due(refresh), refresh - 0.4, period, 0.5, false, 0.0, wake) == Turn::Own,
-              "fixed rate: at the interval's end, without an in-between picture, the game's own picture is shown");
-        check(nextTurn(due(refresh), none, due(refresh), 1000.5, period, 0.5, false, 0.0, wake) == Turn::InBetween,
-              "fixed rate: an in-between picture for that refresh goes as soon as it is there");
-    }
+    // (The window's turns by instants of v3.15 to v3.19, display_clock::nextTurn, and their checks: taken out with
+    // amendment v3.20 on 2026-11-18; the loop's turn is checked below.)
     {
         // Amendment v3.16: the graphics card's time for a piece of work, from the order in which it finished them.
         // (Measured 2026-11-16 at 4X: the second in-between picture of a frame was finished 4.8 ms after the first,
@@ -424,21 +375,143 @@ int main()
     check(ownStandsIn(100.0, 95.0), "v3.19: the picture on screen is older than the own picture's moment: it stands in");
     check(!ownStandsIn(100.0, 105.0), "v3.19: a later moment is on screen (the in-between picture came): it is not shown");
     check(!ownStandsIn(100.0, 100.0), "v3.19: the same moment is on screen: it is not shown again");
-    // v3.19 corrected (G, owner 2026-11-17 23:53): no stand-in. The window's decision at a game's own picture's turn:
-    // `sinceInBetweenMs` since the last in-between picture was shown, the field 20 ms; "recently" is within two fields
-    // (one late picture at 60 or 80 a second leaves a gap longer than one field).
-    check(ownTurn(true, 100.0, 95.0, 5.0, 20.0, true) == OwnShow::Shown,
-          "G: on the grid, its moment the newest: shown at its place");
-    check(ownTurn(true, 100.0, 105.0, 5.0, 20.0, true) == OwnShow::Hidden,
-          "G: on the grid, a later moment on screen while in-between pictures come: not shown");
-    check(ownTurn(true, 100.0, 105.0, 45.0, 20.0, true) == OwnShow::Fallback,
-          "G: on the grid, no in-between picture within two fields: shown (the game's 50)");
-    check(ownTurn(false, 100.0, 95.0, 5.0, 20.0, true) == OwnShow::Hidden,
-          "G: off the grid while in-between pictures come: not shown, even with its moment the newest (no stand-in)");
-    check(ownTurn(false, 100.0, 95.0, 25.0, 20.0, true) == OwnShow::Hidden,
-          "G: off the grid, one late in-between picture at 80 (25 ms since the last): still not shown");
-    check(ownTurn(false, 100.0, 95.0, 45.0, 20.0, true) == OwnShow::Fallback,
-          "G: off the grid, no in-between picture within two fields: shown (the game's 50)");
+    // (G's decision with its fallback, display_clock::ownTurn: taken out with amendment v3.20; ownShownInLoop below.)
+    // ---- Amendment v3.20 (approved 2026-11-18): the window's showing of the loop's pictures ----
+    {
+        const auto near = [](double a, double b) { return std::fabs(a - b) < 1e-6; };
+        const auto fixedAt = [](double hz) { Grid g; g.follows = false; g.periodMs = 1000.0 / hz; g.originMs = 0.0; return g; };
+        const auto following = [](double topHz) { Grid g; g.follows = true; g.periodMs = topHz > 0.0 ? 1000.0 / topHz : 0.0; return g; };
+        // Shows `n` pictures, each ready `readyAfter` ms after the one before was aimed at (`firstReady` for the first);
+        // the instants they were aimed at.
+        const auto show = [](const Grid &g, double step, int n, double firstReady, double readyAfter) {
+            std::vector<double> at;
+            LoopLast last;
+            double ready = firstReady;
+            for (int i = 0; i < n; ++i) {
+                double slot = 0.0;
+                const double aimed = loopDue(g, last, step, ready, slot);
+                at.push_back(aimed);
+                last.have = true;
+                last.slotMs = slot;
+                last.atMs = aimed;
+                ready = aimed + readyAfter;
+            }
+            return at;
+        };
+        const auto gaps = [](const std::vector<double> &at, double &least, double &most) {
+            least = 1e9;
+            most = 0.0;
+            for (size_t i = 1; i < at.size(); ++i) {
+                least = std::min(least, at[i] - at[i - 1]);
+                most = std::max(most, at[i] - at[i - 1]);
+            }
+        };
+        double least = 0.0, most = 0.0;
+        const Grid g240 = fixedAt(240.0);
+        {
+            const std::vector<double> at = show(g240, 12.5, 20, 13.0, 1.0);
+            gaps(at, least, most);
+            check(near(at[0], 1000.0 / 240.0 * 4.0) && near(least, 12.5) && near(most, 12.5),
+                  "v3.20: 80 on a fixed 240 Hz display, pictures ready early: the first at the refresh after it is ready, "
+                  "then every third refresh (12.5 ms)");
+        }
+        {
+            const std::vector<double> at = show(fixedAt(144.0), 1000.0 / 60.0, 31, 0.5, 1.0);
+            gaps(at, least, most);
+            const double average = (at.back() - at.front()) / 30.0;
+            check(least > 1000.0 / 144.0 * 2.0 - 1e-6 && most < 1000.0 / 144.0 * 3.0 + 1e-6 && std::fabs(average - 1000.0 / 60.0) < 0.3,
+                  "v3.20: 60 on a fixed 144 Hz display: two or three refreshes apart, 60 a second on average (average " +
+                      std::to_string(average) + " ms)");
+        }
+        {
+            // 80 on 240: the picture after one at refresh 3 is ready only 1 ms after refresh 7: shown at refresh 8, and
+            // the next one no sooner than 12.5 ms after that.
+            LoopLast last;
+            last.have = true;
+            last.slotMs = last.atMs = instantOf(g240, 3);
+            double slot = 0.0;
+            const double late = loopDue(g240, last, 12.5, instantOf(g240, 7) + 1.0, slot);
+            LoopLast after;
+            after.have = true;
+            after.slotMs = slot;
+            after.atMs = late;
+            double slot2 = 0.0;
+            const double next = loopDue(g240, after, 12.5, late + 1.0, slot2);
+            check(near(late, instantOf(g240, 8)) && next - late >= 12.5 - 1e-6 && near(next, instantOf(g240, 11)),
+                  "v3.20: a late picture at 80 is shown at the first refresh after it is ready (8), the next one step later "
+                  "(11): one longer gap, never a shorter one");
+        }
+        {
+            const std::vector<double> at = show(g240, 0.0, 12, 13.0, 0.5);
+            gaps(at, least, most);
+            check(near(least, 1000.0 / 240.0) && near(most, 1000.0 / 240.0),
+                  "v3.20: no limit (the screen's rate, UNLOCKED) on a fixed 240 Hz display, pictures ready in time: one at "
+                  "every refresh, never two at one");
+            LoopLast last;
+            last.have = true;
+            last.slotMs = last.atMs = instantOf(g240, 3);
+            double slot = 0.0;
+            check(near(loopDue(g240, last, 0.0, instantOf(g240, 6) + 0.5, slot), instantOf(g240, 7)),
+                  "v3.20: no limit, a picture ready after refresh 6: shown at refresh 7 (the first it can make)");
+        }
+        {
+            const std::vector<double> capped = show(following(240.0), 1000.0 / 120.0, 12, 10.0, 1.0);
+            gaps(capped, least, most);
+            const bool even = near(least, 1000.0 / 120.0) && near(most, 1000.0 / 120.0);
+            const std::vector<double> free = show(following(240.0), 0.0, 12, 10.0, 1.0);
+            double freeLeast = 0.0, freeMost = 0.0;
+            gaps(free, freeLeast, freeMost);
+            const std::vector<double> unlocked = show(following(0.0), 0.0, 12, 10.0, 1.0);
+            double unLeast = 0.0, unMost = 0.0;
+            gaps(unlocked, unLeast, unMost);
+            check(even && near(freeLeast, 1000.0 / 240.0) && near(freeMost, 1000.0 / 240.0) && near(unLeast, 1.0) && near(unMost, 1.0),
+                  "v3.20: a display that follows the window: 120 every 8.33 ms; no limit at its top rate (4.17 ms); with no top "
+                  "rate (UNLOCKED, VSYNC off) each as soon as it is ready");
+        }
+        {
+            LoopLast none;
+            double slot = 0.0;
+            check(near(loopDue(g240, none, 12.5, 13.0, slot), instantOf(g240, 4)) && near(slot, 13.0),
+                  "v3.20: the first picture: at the first refresh at or after it is ready; its slot is when it was ready");
+        }
+        // The window's turn (loopTurn, 2026-11-18 13:55: the short check showed the rhythm slipping when the window woke
+        // late, and UNLOCKED held to a following display's top rate).
+        {
+            const Grid f240 = following(240.0);
+            LoopLast last;
+            last.have = true;
+            last.slotMs = last.atMs = 100.0;
+            // 120: the picture was finished at 95; the window, due to wake at 107.333, woke 0.3 ms late.
+            const LoopTurn late = loopTurn(f240, last, 1000.0 / 120.0, false, 95.0, 107.633, 1.0, 1.0);
+            check(late.present && near(late.slotMs, 100.0 + 1000.0 / 120.0) && near(late.aimedMs, 100.0 + 1000.0 / 120.0),
+                  "v3.20: a picture finished in time keeps its slot (108.333) when the window wakes 0.3 ms late: the rhythm "
+                  "does not slip (got slot " + std::to_string(late.slotMs) + ")");
+            const LoopTurn early = loopTurn(f240, last, 1000.0 / 120.0, false, 95.0, 104.0, 1.0, 1.0);
+            check(!early.present && near(early.wakeMs, 100.0 + 1000.0 / 120.0 - 1.0),
+                  "v3.20: before its turn the window waits, and wakes a lead before its slot");
+            const LoopTurn finishedLate = loopTurn(f240, last, 1000.0 / 120.0, false, 109.0, 110.0, 1.0, 1.0);
+            check(finishedLate.present && near(finishedLate.slotMs, 110.0),
+                  "v3.20: a picture finished after its slot moves the rhythm on from when it can be handed over (110)");
+            const Grid f120 = following(120.0);
+            const LoopTurn unlocked = loopTurn(f120, last, 0.0, true, 100.5, 101.0, 1.0, 1.0);
+            const LoopTurn screen = loopTurn(f120, last, 0.0, false, 100.5, 101.0, 1.0, 1.0);
+            check(unlocked.present && near(unlocked.aimedMs, 101.5) && near(screen.aimedMs, 100.0 + 1000.0 / 120.0),
+                  "v3.20: on a display that follows (top 120) UNLOCKED is not held to the top rate (101.5), the screen's "
+                  "rate is (108.333) (got " + std::to_string(unlocked.aimedMs) + ")");
+            LoopLast at3;
+            at3.have = true;
+            at3.slotMs = at3.atMs = instantOf(g240, 3);
+            const double now = instantOf(g240, 6) + 1.0; // the window comes after the refresh it would aim at (6)
+            const LoopTurn behind = loopTurn(g240, at3, 12.5, false, instantOf(g240, 4), now, 0.5, 1000.0 / 240.0);
+            check(behind.present && behind.aimedMs > now && near(behind.aimedMs, instantOf(g240, 7)),
+                  "v3.20: a window that comes after the refresh a picture was aimed at aims it at the next one it can make "
+                  "(7), not at one that has passed");
+        }
+        check(!ownShownInLoop(true, 100.0, 50.0), "v3.20: an own picture of a frame the loop draws for is not shown, "
+                                                   "however long ago the last in-between picture was (no fallback)");
+        check(ownShownInLoop(false, 100.0, 95.0) && !ownShownInLoop(false, 100.0, 105.0),
+              "v3.20: an own picture of a frame without in-between pictures is shown when its moment is the newest");
+    }
     std::printf("%s (%d failed)\n", failures ? "FAIL" : "PASS", failures);
     return failures ? 1 : 0;
 }

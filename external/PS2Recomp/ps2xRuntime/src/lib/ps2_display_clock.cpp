@@ -305,6 +305,23 @@ namespace ps2x::display_clock
         std::map<uint64_t, OwnPlace> g_ownPlaces; // amendment v3.15: field -> the instant its own picture is to be on screen
         double g_latestMs = 0.0;
         std::vector<Outcome> g_outcomes;
+        // Amendment v3.20: the loop's pictures on their way (tag -> when it was announced), those counted lost, and
+        // who is woken when one ends.
+        std::map<uint64_t, double> g_loopWay;
+        uint64_t g_loopLost = 0;
+        std::function<void()> g_loopWake;
+        // Ends a loop picture (g_mutex held); true when it was on its way.
+        bool endLoopLocked(uint64_t tag) { return g_loopWay.erase(tag) != 0u; }
+        void wakeLoop()
+        {
+            std::function<void()> wake;
+            {
+                std::lock_guard<std::mutex> lock(g_mutex);
+                wake = g_loopWake;
+            }
+            if (wake)
+                wake();
+        }
     }
 
     double toMs(std::chrono::steady_clock::time_point time)
@@ -351,15 +368,64 @@ namespace ps2x::display_clock
     void announce(uint64_t tag, const Timed &timed)
     {
         std::lock_guard<std::mutex> lock(g_mutex);
-        // A read that never arrives leaves its entry behind: old ones go when the table grows.
+        // A read that never arrives leaves its entry behind: old ones go when the table grows (a loop picture has no
+        // instant: it is aged by when it was built).
+        const auto age = [](const Timed &t) { return std::max(t.atMs, t.queuedMs); };
         if (g_announced.size() >= 256u)
         {
             for (auto at = g_announced.begin(); at != g_announced.end();)
-                at = at->second.atMs < timed.atMs - 1000.0 ? g_announced.erase(at) : std::next(at);
+                at = age(at->second) < age(timed) - 1000.0 ? g_announced.erase(at) : std::next(at);
         }
-        g_announced[tag] = timed;
+        Timed &entry = g_announced[tag];
+        entry = timed;
+        entry.tag = tag;
+        if (timed.loop)
+            g_loopWay[tag] = timed.queuedMs;
         if (timed.atMs > g_latestMs)
             g_latestMs = timed.atMs;
+    }
+
+    void loopEnded(uint64_t tag)
+    {
+        bool ended = false;
+        {
+            std::lock_guard<std::mutex> lock(g_mutex);
+            ended = endLoopLocked(tag);
+        }
+        if (ended)
+            wakeLoop();
+    }
+
+    int loopOnTheirWay(double nowMs, uint64_t *lost)
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        for (auto at = g_loopWay.begin(); at != g_loopWay.end();)
+        {
+            if (nowMs - at->second > kLoopLostMs)
+            {
+                ++g_loopLost;
+                at = g_loopWay.erase(at);
+            }
+            else
+            {
+                ++at;
+            }
+        }
+        if (lost)
+            *lost = g_loopLost;
+        return static_cast<int>(g_loopWay.size());
+    }
+
+    void loopForget()
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        g_loopWay.clear();
+    }
+
+    void setLoopWake(std::function<void()> wake)
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        g_loopWake = std::move(wake);
     }
 
     bool take(uint64_t tag, Timed &out)
@@ -413,17 +479,63 @@ namespace ps2x::display_clock
         g_ownPlaces[field] = OwnPlace{atMs, onGrid};
     }
 
-    OwnShow ownTurn(bool onGrid, double ownMomentMs, double momentOnScreenMs, double sinceInBetweenMs, double fieldMs,
-                    bool newPicture)
-    {
-        if (onGrid && newPicture && ownStandsIn(ownMomentMs, momentOnScreenMs))
-            return OwnShow::Shown;
-        return sinceInBetweenMs <= 2.0 * fieldMs ? OwnShow::Hidden : OwnShow::Fallback;
-    }
-
     bool ownStandsIn(double ownMomentMs, double momentOnScreenMs)
     {
         return ownMomentMs > momentOnScreenMs + 0.01;
+    }
+
+    double loopDue(const Grid &grid, const LoopLast &last, double stepMs, double readyMs, double &slotMs)
+    {
+        const double step = stepMs > 0.0 ? stepMs : 0.0;
+        const double slot = last.have ? std::max(last.slotMs + step, readyMs) : readyMs;
+        slotMs = slot;
+        constexpr double kOn = 1e-6; // a slot or instant exactly on a refresh is that refresh
+        if (!grid.follows && grid.periodMs > 0.0)
+        {
+            int64_t refresh = refreshAtOrAfter(grid, slot - kOn);
+            if (last.have)
+                refresh = std::max(refresh, refreshAtOrAfter(grid, last.atMs - kOn) + 1);
+            return instantOf(grid, refresh);
+        }
+        double at = slot;
+        if (last.have && grid.periodMs > 0.0)
+            at = std::max(at, last.atMs + grid.periodMs);
+        return at;
+    }
+
+    bool ownShownInLoop(bool hidden, double ownMomentMs, double momentOnScreenMs)
+    {
+        return !hidden && ownStandsIn(ownMomentMs, momentOnScreenMs);
+    }
+
+    namespace
+    {
+        std::atomic<double> g_loopStep{0.0};
+    }
+    void setLoopStep(double stepMs) { g_loopStep.store(stepMs > 0.0 ? stepMs : 0.0, std::memory_order_relaxed); }
+    double loopStep() { return g_loopStep.load(std::memory_order_relaxed); }
+    namespace
+    {
+        std::atomic<bool> g_loopUnlocked{false};
+    }
+    void setLoopUnlocked(bool unlocked) { g_loopUnlocked.store(unlocked, std::memory_order_relaxed); }
+    bool loopUnlocked() { return g_loopUnlocked.load(std::memory_order_relaxed); }
+
+    LoopTurn loopTurn(const Grid &grid, const LoopLast &last, double stepMs, bool unlocked, double pictureReadyMs,
+                      double nowMs, double turnMs, double leadMs)
+    {
+        Grid g = grid;
+        if (unlocked && g.follows)
+            g.periodMs = 0.0; // no top rate holds UNLOCKED back on a display that follows the window
+        LoopTurn turn;
+        turn.aimedMs = loopDue(g, last, stepMs, pictureReadyMs + turnMs, turn.slotMs);
+        if (nowMs > turn.aimedMs) // the window itself came after that instant: the next one it can make
+            turn.aimedMs = loopDue(g, last, stepMs, nowMs + turnMs, turn.slotMs);
+        if (turn.aimedMs - leadMs <= nowMs)
+            turn.present = true;
+        else
+            turn.wakeMs = turn.aimedMs - leadMs;
+        return turn;
     }
 
     bool takeOwnPlace(uint64_t field, double &atMs)
@@ -444,36 +556,6 @@ namespace ps2x::display_clock
         }
         g_ownPlaces.erase(g_ownPlaces.begin(), g_ownPlaces.upper_bound(field)); // this one and the fields before it
         return have;
-    }
-
-    Turn nextTurn(const Due &inBetween, const Due &after, const Due &own, double nowMs, double leadMs, double ownLeadMs,
-                  bool follows, double takenMs, double &wakeMs)
-    {
-        constexpr double kSame = 1e-3; // ms: two instants closer than this are the same instant
-        wakeMs = 0.0;
-        if (inBetween.have)
-        {
-            if (!follows)
-            {
-                // Its instant has passed, or the picture presented last was for its refresh: it missed its refresh.
-                if (nowMs >= inBetween.atMs || inBetween.atMs <= takenMs + kSame)
-                    return Turn::DropInBetween;
-            }
-            else if ((after.have && nowMs >= after.atMs) ||
-                     (own.have && own.atMs >= inBetween.atMs && nowMs >= own.atMs))
-            {
-                // Late, and the next picture's instant has come too.
-                return Turn::DropInBetween;
-            }
-        }
-        const bool ownFirst = own.have && (!inBetween.have || own.atMs < inBetween.atMs - kSame);
-        if (!ownFirst && !inBetween.have)
-            return Turn::Wait;
-        const double at = ownFirst ? own.atMs : inBetween.atMs, lead = ownFirst ? ownLeadMs : leadMs;
-        if (nowMs >= at - lead)
-            return ownFirst ? Turn::Own : Turn::InBetween;
-        wakeMs = at - lead;
-        return Turn::Wait;
     }
 
     // Issue 049, amendments v3.14 and v3.15 (see the header).
@@ -581,9 +663,16 @@ namespace ps2x::display_clock
 
     void report(const Outcome &outcome)
     {
-        std::lock_guard<std::mutex> lock(g_mutex);
-        if (g_outcomes.size() < 4096u) // nobody takes them: stop collecting
-            g_outcomes.push_back(outcome);
+        bool ended = false;
+        {
+            std::lock_guard<std::mutex> lock(g_mutex);
+            if (g_outcomes.size() < 4096u) // nobody takes them: stop collecting
+                g_outcomes.push_back(outcome);
+            if (outcome.timed.loop)
+                ended = endLoopLocked(outcome.timed.tag);
+        }
+        if (ended)
+            wakeLoop();
     }
 
     void takeOutcomes(std::vector<Outcome> &out)

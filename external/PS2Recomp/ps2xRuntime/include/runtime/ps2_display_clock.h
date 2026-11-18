@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <vector>
 
 namespace ps2x::display_clock
@@ -175,6 +176,10 @@ namespace ps2x::display_clock
         // a frame stands for that frame's instant, and a picture of a moment at or before the one on screen is
         // not shown any more.
         double momentMs = 0.0;
+        // Amendment v3.20: a picture of the loop (it has no instant until the window aims it: atMs 0), and the tag it
+        // was announced under (set by announce()).
+        bool loop = false;
+        uint64_t tag = 0;
     };
     // Issue 049, amendment v3.14: the game's own pictures (the picture of the frame sent at a field's start is
     // there from the next field's start). Amendment v3.15 (approved 2026-11-16): each has its place on the time
@@ -211,50 +216,64 @@ namespace ps2x::display_clock
     // picture on screen shows an older moment than it (no in-between picture covered its moment). Off the grid its
     // turn is the place after the in-between picture that should cover it, so it stands in only for a missing one.
     bool ownStandsIn(double ownMomentMs, double momentOnScreenMs);
-    // Amendment v3.19 corrected (G, owner 2026-11-17): what the window does at a game's own picture's turn. On the grid
-    // (a display that follows the window, with a count a frame): shown when its moment is the newest. Off the grid it
-    // never stands in. Either way, while in-between pictures come (one shown within the last two fields: a single late
-    // one at 60 or 80 a second leaves a gap longer than one field) and it is not shown, it is taken but not shown;
-    // where none came, it is shown: the game's 50 (`Fallback`). The game also marks the own picture of a frame that got
-    // no in-between pictures as on the grid, so it is shown at its place.
-    enum class OwnShow { Shown, Hidden, Fallback };
-    OwnShow ownTurn(bool onGrid, double ownMomentMs, double momentOnScreenMs, double sinceInBetweenMs, double fieldMs,
-                    bool newPicture);
     // The place announced with whether it is on the grid (v3.19); announceOwn() alone: on the grid.
     void announceOwnPlace(uint64_t field, double atMs, bool onGrid);
     bool takeOwnPlace(uint64_t field, double &atMs, bool &onGrid);
 
-    // The window's next turn while pictures are timed (amendment v3.15): which picture is next, an in-between one
-    // or the game's own, and when. Pure: every time is passed in.
-    struct Due
+    // ---- Issue 049, amendment v3.20 (approved 2026-11-18): the in-between pictures drawn in a loop ----
+    // The window shows the loop's pictures in the order they come, each as soon as it may be shown. A number of FRAME
+    // RATE is a frame limiter, as in games: `stepMs` (0: none, the screen's rate or UNLOCKED).
+    //  - Each shown picture has a slot: the later of one step after the slot before and when the window can hand it
+    //    over (`readyMs`: now plus what a turn takes). So no picture comes sooner than one step after the one before,
+    //    and a late one moves the rhythm on from where it was shown.
+    //  - Fixed rate: it is aimed at the first refresh at or after its slot (a step of whole refreshes keeps them: 80
+    //    on 240 Hz is every third; 60 on 144 Hz lies 2 or 3 refreshes apart, 60 a second), and at least one refresh
+    //    after the last one shown. A display that follows: at its slot, and no sooner than its shortest time between
+    //    two pictures (`periodMs`, when known) after the last one.
+    //  - The first picture (`last.have` false): its slot is `readyMs`.
+    // Returns the instant to aim at (fixed rate: that refresh's instant) and sets `slotMs`; the caller keeps both
+    // in `last` once the picture is shown. Pure.
+    struct LoopLast
     {
         bool have = false;
-        double atMs = 0.0; // the instant it is to be on screen (the game's own picture without a place: 0, at once)
+        double slotMs = 0.0; // the slot of the picture shown last
+        double atMs = 0.0;   // the instant it was aimed at
     };
-    enum class Turn
+    double loopDue(const Grid &grid, const LoopLast &last, double stepMs, double readyMs, double &slotMs);
+    // The game's own picture while the loop draws: not shown for a frame the game said its pictures are drawn for
+    // (`hidden`); otherwise shown when its moment is newer than the one on screen. No fallback (v3.20 takes it out).
+    bool ownShownInLoop(bool hidden, double ownMomentMs, double momentOnScreenMs);
+    // FRAME RATE's step for the window's limiter (ms; 0: none), set by the game at a battle frame's start.
+    void setLoopStep(double stepMs);
+    double loopStep();
+    // UNLOCKED (set with the step): on a display that follows the window no top rate holds the pictures back (VSYNC
+    // off: as many as the PC draws, above the screen's rate; amendments v3.18, v3.20).
+    void setLoopUnlocked(bool unlocked);
+    bool loopUnlocked();
+    // The window's turn for the first of the loop's pictures (pure). As a game's frame limiter, the rhythm is kept
+    // from slot to slot: a picture the card had finished in time (`pictureReadyMs`, plus what a turn takes,
+    // `turnMs`) is aimed at its slot even when the window woke a little late; only a picture finished after its slot,
+    // or a window that comes after the instant it was aimed at, moves the rhythm on (loopDue from that time).
+    // `leadMs`: how long before its instant a turn starts. Present now (`present`, aimed at `aimedMs`, its slot
+    // `slotMs`), or wake at `wakeMs`.
+    struct LoopTurn
     {
-        Wait,          // nothing is due yet: wake at `wakeMs` (0: nothing is waiting at all)
-        InBetween,     // this turn presents the first in-between picture
-        Own,           // this turn presents the game's own picture
-        DropInBetween, // the first in-between picture is left out; ask again
+        bool present = false;
+        double aimedMs = 0.0, slotMs = 0.0, wakeMs = 0.0;
     };
-    //  - `inBetween`: the first in-between picture the graphics card has finished; `after`: the one behind it;
-    //    `own`: the game's own picture that waits for its place.
-    //  - The pictures go in the order of their instants; at the same instant the in-between picture goes first
-    //    (it is the later moment of the game).
-    //  - An in-between picture's turn starts `leadMs` before its instant (what a turn takes up to its present; a
-    //    fixed-rate display: the refresh interval before the instant). The game's own picture's turn starts
-    //    `ownLeadMs` before its instant: on a fixed-rate display as late in the interval as a turn takes, because
-    //    there it is the picture of its refresh only where no in-between picture comes for that refresh
-    //    (measured 2026-11-16: shown at the interval's start it took the refresh from pictures that came a
-    //    moment later).
-    //  - Fixed rate: an in-between picture whose instant has passed missed its refresh, and so did one for the
-    //    refresh the last presented picture was for (`takenMs`). A display that follows: a late one is still shown,
-    //    unless the next picture's instant has come too (the next in-between picture's, or the game's own picture's
-    //    where that comes after it).
-    //  - The game's own picture is never left out here.
-    Turn nextTurn(const Due &inBetween, const Due &after, const Due &own, double nowMs, double leadMs, double ownLeadMs,
-                  bool follows, double takenMs, double &wakeMs);
+    LoopTurn loopTurn(const Grid &grid, const LoopLast &last, double stepMs, bool unlocked, double pictureReadyMs,
+                      double nowMs, double turnMs, double leadMs);
+    // The loop's pictures on their way: announced (a Timed with `loop`) and not yet shown, left out or given up.
+    // Every way out ends one: report() of its Outcome (shown, late, given up), or loopEnded() (a picture the window
+    // could not take: void, another size, read back instead of handed over). The loop is woken at each end
+    // (setLoopWake). One not heard of for kLoopLostMs is counted lost (`lost`), so a way out that was missed cannot
+    // hold the loop up for ever; the log says how many.
+    constexpr double kLoopLostMs = 250.0;
+    void loopEnded(uint64_t tag);
+    int loopOnTheirWay(double nowMs, uint64_t *lost = nullptr);
+    void loopForget();
+    void setLoopWake(std::function<void()> wake);
+
     void announce(uint64_t tag, const Timed &timed);
     bool take(uint64_t tag, Timed &out);
     // Announced pictures for an instant at or after `atMs` are void (the time line moved on to a newer frame).

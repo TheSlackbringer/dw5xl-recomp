@@ -6,8 +6,6 @@
 //    only when a value is chosen in the menu.
 //  - The value in use on a screen for what is saved: a number where the screen's row has it, else the highest value
 //    of the row under it; `screen` the screen's own rate; `unlocked` UNLOCKED.
-#include "dw5xl_smooth_time.h"
-
 #include <string>
 #include <vector>
 
@@ -48,26 +46,6 @@ std::string text(const Choice &choice);
 bool parse(const std::string &text, Choice &out);
 // What the row shows for a value: "50", "240", "UNLOCKED".
 std::string label(const Value &value);
-
-// How a value limits the in-between pictures (v3.18, "What a value does"): the grid the time line places pictures on
-// and how many a game frame may get.
-//  - 50: off.
-//  - A whole step of a fixed-rate display (its rate, or its rate divided by 2, 3, 4): that display, the step at least
-//    `smallest` refreshes.
-//  - Any other number (60 on a 144 Hz display; any number on a display that follows the window): a grid of that many
-//    places a second, starting at the display's refresh 0 (a fixed-rate display shows each picture at its first
-//    refresh at or after its place).
-//  - The screen's rate: the display as it is. UNLOCKED: on a fixed-rate display the same; on one that follows the
-//    window no limit by the display, up to kMostUnlocked in-between pictures a frame.
-// `most`: in-between pictures a game frame at most (the field `fieldMs` long): enough for the rate.
-struct Grid {
-    bool on = false;
-    smooth::Display display;
-    int smallest = 1;
-    int most = 0;
-};
-constexpr int kMostUnlocked = 9;                      // 500 a second at 50 (Claude's number in v3.18)
-Grid gridFor(const Value &value, const smooth::Display &real, double fieldMs);
 
 // ---- In the game only (dw5xl_frame_rate_setting.cpp; not in the unit test):
 // The player's choice, shared by the window thread (PC SETTINGS) and the game (the in-between pictures). Read from the

@@ -668,6 +668,8 @@ namespace ps2x_dev
                 if (info.isVoid)
                 {
                     ++stats.isVoid;
+                    if (info.loop)
+                        ps2x::display_clock::loopEnded(info.tag); // v3.20: it ends here
                     return Added::Void;
                 }
                 auto at = timed.end();
@@ -696,6 +698,8 @@ namespace ps2x_dev
                 outcome.handMs = lastHandMs;
                 ps2x::display_clock::report(outcome);
             }
+            if (why != Dropped::Late && timed.front().info.loop)
+                ps2x::display_clock::loopEnded(timed.front().info.tag); // v3.20 (a late one ends with its report)
             if (timed.front().windowPicture != 0u && dropWindowPicture)
                 dropWindowPicture(timed.front().windowPicture);
             if (ps2x::display_clock::logTimeline())
@@ -4342,7 +4346,10 @@ void PS2Runtime::run()
             bool onGrid = true;        // v3.19: its place is on the rate's grid (off it: shown only where no in-between came)
         };
         std::deque<OwnWaiting> ownWaiting;
-        double takenAtMs = -1e300; // fixed rate: the refresh the last own picture shown at its place was for
+        // Amendment v3.20: the loop's pictures are shown in the order they come, each as soon as the frame limiter lets
+        // it (display_clock::loopDue): the slot and instant of the last one shown, and the slot of the one this turn shows.
+        dc::LoopLast loopLast;
+        double loopSlotMs = 0.0;
         // Issue 049, amendment v3.16 (approved 2026-11-16), step 1: the graphics card's time for every picture, the
         // game's own and the in-between ones, from when each was sent to the card and when the card had finished it
         // (display_clock::CardClock). DW5XL-DEBUG PS2X_SMOOTH_TIMELINE=1 writes it down:
@@ -4401,6 +4408,11 @@ void PS2Runtime::run()
                 setPictureReadSubmitted({});
                 window.onTimedFinished({});
                 window.watchFields(false);
+                // v3.20: the loop's pictures still waiting are left out, and the loop forgets those on their way.
+                while (!ps2x_dev::s_inBetween.timed.empty())
+                    ps2x_dev::s_inBetween.dropFront(ps2x_dev::InBetweenQueue::Dropped::Late);
+                dc::loopForget();
+                loopLast = dc::LoopLast{};
                 ps2x_dev::s_inBetween.dropWindowPicture = nullptr;
                 ps2x_dev::s_inBetween.readerOwnsReads = false;
                 window.attachTimedPictures(nullptr);
@@ -4464,7 +4476,6 @@ void PS2Runtime::run()
                 lastShownField = ps2x::presentation::kNoField;
                 ps2x_dev::s_inBetween.lastMomentMs = -1e300; // v3.14: the loaded game's moments are new as well
                 ownWaiting.clear();                          // v3.15: and no picture of the game before waits for a place
-                takenAtMs = -1e300;
                 cardClock.reset();
                 cardOwnMs = 0.0;
             }
@@ -4596,7 +4607,8 @@ void PS2Runtime::run()
                 for (const GSPictureRead &stray : strayReads)
                 {
                     dc::Timed gone;
-                    dc::take(stray.tag, gone);
+                    if (dc::take(stray.tag, gone) && gone.loop)
+                        dc::loopEnded(gone.tag); // v3.20
                     {
                         std::lock_guard<std::mutex> lock(timedMutex);
                         if (!timedStartedAt.empty())
@@ -4658,62 +4670,46 @@ void PS2Runtime::run()
                     }
                     cardPieces.clear();
                 }
-                // Which picture is next, an in-between one or the game's own that waits for its place, and when
-                // (display_clock::nextTurn, amendment v3.15): they go in the order of their instants.
-                //  - Fixed rate: a picture whose instant has passed missed its refresh; it is handed over in the
-                //    refresh interval before its instant. Following display: a picture is on screen when it is
-                //    presented, so a late one is still shown unless the next one's instant has come too; it is
-                //    presented at its instant, and the turn starts as much earlier as a turn has lately taken up to
-                //    its present. A real fixed-rate display: its instants are hand-over deadlines, and the picture is
-                //    handed over soon after the deadline before its own (display_clock::kAimBeforeDeadline).
-                //  - Amendment v3.14: one order of game moments on screen. A picture of a moment at or before the one
-                //    on screen is not shown any more.
-                for (;;)
+                // Amendment v3.20 (approved 2026-11-18; replaces the turns by instants of v3.15 to v3.19): the loop's
+                // pictures are shown in the order they come, each as soon as it may be: a number of FRAME RATE is a frame
+                // limiter (no picture sooner than one step after the one before; a late one at the first refresh it can
+                // make, the rhythm going on from there), the screen's rate and UNLOCKED at the next refresh (a display
+                // that follows: at once). A real fixed-rate display: the picture is handed over soon after the deadline
+                // before its refresh (display_clock::kAimBeforeDeadline). The game's own pictures have no place: their
+                // turn is at once, and the window decides there whether they are shown (ownShownInLoop). A picture of a
+                // moment at or before the one on screen is left out, and so is one that is not the loop's.
+                while (!queue.timed.empty() && (queue.timed.front().info.momentMs <= queue.lastMomentMs + 0.01 ||
+                                                !queue.timed.front().info.loop))
+                    queue.dropFront(ps2x_dev::InBetweenQueue::Dropped::Late);
+                if (!ownWaiting.empty())
                 {
-                    while (!queue.timed.empty() && queue.timed.front().info.momentMs <= queue.lastMomentMs + 0.01)
-                        queue.dropFront(ps2x_dev::InBetweenQueue::Dropped::Late);
+                    ownTurn = true;
+                    turnStartMs = dc::nowMs();
+                }
+                else if (!queue.timed.empty())
+                {
                     const double now = dc::nowMs();
-                    dc::Due first, second, own;
-                    if (!queue.timed.empty())
-                    {
-                        first.have = true;
-                        first.atMs = queue.timed.front().info.atMs;
-                    }
-                    if (queue.timed.size() >= 2u)
-                    {
-                        second.have = true;
-                        second.atMs = queue.timed[1].info.atMs;
-                    }
-                    if (!ownWaiting.empty())
-                    {
-                        own.have = true;
-                        own.atMs = ownWaiting.front().atMs;
-                    }
                     const double turnTakes = *std::max_element(turnTimes.begin(), turnTimes.end());
                     const double lead = displayGrid.follows ? turnTakes
                                         : realDisplay ? dc::kAimBeforeDeadline * displayGrid.periodMs + turnTakes : displayGrid.periodMs;
-                    // The game's own picture on a fixed-rate display is the picture of its refresh only where no
-                    // in-between picture comes for it: its turn is in the last quarter of the interval before its
-                    // refresh (or as much before it as a turn takes); on a real fixed-rate display a fifth of a
-                    // refresh before its hand-over deadline, as far from it as an in-between picture is aimed after
-                    // the deadline before.
-                    const double ownLead = displayGrid.follows ? turnTakes
-                                           : realDisplay ? (1.0 - dc::kAimBeforeDeadline) * displayGrid.periodMs + turnTakes
-                                                         : std::max(turnTakes, displayGrid.periodMs / 4.0);
-                    double wakeMs = 0.0;
-                    const dc::Turn turn = dc::nextTurn(first, second, own, now, lead, ownLead, displayGrid.follows, takenAtMs, wakeMs);
-                    if (turn == dc::Turn::DropInBetween)
+                    // The rhythm goes from slot to slot (a frame limiter); the picture's own readiness, not the window's
+                    // wake, decides whether it is late (display_clock::loopTurn).
+                    const dc::LoopTurn turn = dc::loopTurn(displayGrid, loopLast, dc::loopStep(), dc::loopUnlocked(),
+                                                           queue.timed.front().read.readyMs, now, turnTakes, lead);
+                    if (turn.present)
                     {
-                        queue.dropFront(ps2x_dev::InBetweenQueue::Dropped::Late);
-                        continue;
-                    }
-                    inBetween = turn == dc::Turn::InBetween;
-                    ownTurn = turn == dc::Turn::Own;
-                    if (inBetween || ownTurn)
+                        dc::Timed &info = queue.timed.front().info;
+                        info.atMs = turn.aimedMs;
+                        info.refresh = !displayGrid.follows && displayGrid.periodMs > 0.0
+                                           ? dc::refreshAtOrAfter(displayGrid, turn.aimedMs - 1e-6) : -1;
+                        loopSlotMs = turn.slotMs;
+                        inBetween = true;
                         turnStartMs = now;
-                    else if (wakeMs > 0.0)
-                        timedWake = dc::fromMs(wakeMs);
-                    break;
+                    }
+                    else
+                    {
+                        timedWake = dc::fromMs(turn.wakeMs);
+                    }
                 }
                 if (ownTurn)
                 {
@@ -4824,7 +4820,7 @@ void PS2Runtime::run()
                     // start; the window is told of the picture when the field after it begins: measured 2026-11-15,
                     // field 3808's picture came 21.2 ms after the instant of the frame sent in field 3808). It waits
                     // for its place on the time line, and gets its turn at once when it has none or the place has
-                    // passed (display_clock::nextTurn).
+                    // passed (v3.20: it never has one; its turn is at once).
                     OwnWaiting waiting;
                     waiting.field = paced.field;
                     waiting.readyMs = dc::nowMs();
@@ -4896,16 +4892,16 @@ void PS2Runtime::run()
                     // (changes v3.14 point 3): its place is its stretch's end only where that is one of the grid's
                     // places; elsewhere the refresh after the grid's next place, so it stands in for a missing picture.
                     auto &queue = ps2x_dev::s_inBetween;
-                    // v3.19 corrected (G): off the grid it is shown only where no in-between picture came in the last
-                    // field (the game's 50); a late in-between picture is not replaced by it.
-                    const dc::OwnShow decision = dc::ownTurn(showing.onGrid, showing.momentMs, queue.lastMomentMs,
-                                                             dc::nowMs() - queue.lastShownAtMs, fieldPeriodMs, shown.newPicture);
-                    if (decision == dc::OwnShow::Shown)
+                    // Amendment v3.20 (replaces v3.19's G): not shown where the game said the loop draws for its frame
+                    // (announced off the grid); otherwise shown when its moment is the newest. No fallback.
+                    const bool hiddenByGame = showing.onLine && !showing.onGrid;
+                    const bool shownNow = dc::ownShownInLoop(hiddenByGame, showing.momentMs, queue.lastMomentMs);
+                    if (shownNow)
                     {
                         queue.lastMomentMs = showing.momentMs;
                         showsOwn = true;
                     }
-                    else if (decision == dc::OwnShow::Hidden)
+                    else
                     {
                         queue.hiddenForStats += s_windowFrameNewPicture ? 1u : 0u;
                         // Amendment v3.16, step 3: its turn came, and a later moment is on screen already: whether
@@ -4995,8 +4991,6 @@ void PS2Runtime::run()
                                      : showing.fieldAfterMs > 0.0 ? showing.fieldAfterMs + dc::ownEarliestMs() : 0.0;
                 if (dueMs > 0.0 && shown.presented)
                     dc::noteOwnShown(presentedMs - dueMs, fieldPeriodMs);
-                if (!displayGrid.follows && showing.atMs > 0.0)
-                    takenAtMs = showing.atMs;
                 // DW5XL-DEBUG PS2X_SMOOTH_TIMELINE=1: a field's own picture: its moment, when it was handed over, its
                 // place on the time line (0: none), when the window was told of it and when the present had returned.
                 if (dc::logTimeline() && (showing.onLine || ps2x_dev::s_inBetween.lastShownAtMs >= presentedMs - 5.0 * fieldPeriodMs))
@@ -5051,8 +5045,26 @@ void PS2Runtime::run()
                 // A real fixed-rate display: the window needs the picture that long before its instant (the hand-over
                 // comes soon after the deadline before its own), which is part of what the head start has to cover.
                 const double aimLead = realDisplay && !displayGrid.follows ? dc::kAimBeforeDeadline * displayGrid.periodMs : 0.0;
+                const bool loopPicture = ps2x_dev::s_inBetween.timed.front().info.loop;
                 ps2x_dev::s_inBetween.shownFront(handedMs, handMs + aimLead);
                 ++statTimed;
+                if (loopPicture)
+                {
+                    // Amendment v3.20: the frame limiter's next step counts from this picture's slot.
+                    loopLast.have = true;
+                    loopLast.slotMs = loopSlotMs;
+                    loopLast.atMs = aimedAtMs;
+                }
+            }
+            if (showsOwn && timedOwn)
+            {
+                // Amendment v3.20: a game's own picture shown (no in-between pictures for its frame): the loop's next
+                // picture comes no sooner than the refresh after it.
+                const double presented = dc::nowMs();
+                loopLast.have = true;
+                loopLast.atMs = !displayGrid.follows && displayGrid.periodMs > 0.0
+                                    ? dc::instantOf(displayGrid, dc::refreshAfter(displayGrid, presented)) : presented;
+                loopLast.slotMs = loopLast.atMs;
             }
             else if (paced.fresh && dc::logTimeline())
             {
