@@ -1214,6 +1214,15 @@ namespace
             return mode ? mode->width : 0;
         }
 
+        int displayHz() const override
+        {
+            if (m_hidden)
+                return 0;
+            GLFWmonitor *monitor = currentMonitor();
+            const GLFWvidmode *mode = monitor ? glfwGetVideoMode(monitor) : nullptr;
+            return mode ? mode->refreshRate : 0;
+        }
+
         std::vector<std::string> takeDroppedFiles() override
         {
             std::vector<std::string> files;

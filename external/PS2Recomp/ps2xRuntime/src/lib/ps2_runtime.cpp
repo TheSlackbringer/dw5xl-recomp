@@ -53,6 +53,7 @@
 #include "runtime/fatal_message.h"
 #include "runtime/gs/gs_window_message.h"
 #include "runtime/ps2_display_clock.h"
+#include "runtime/ps2_fps_text.h"
 #include "runtime/ps2_screen_on.h"
 #include "runtime/gs/gs_shader_store.h"
 #include "runtime/picture_rect.h"
@@ -4052,14 +4053,16 @@ void PS2Runtime::run()
     ps2x_dev::Harness devHarness;
     devHarness.runtime = this;
     devHarness.init();
-    // Issue 049 v3.5 (P2.5c), DW5XL-DEBUG PS2X_SMOOTH_SHOW=1 until the MOTION SMOOTHING row exists: in a battle
-    // the window shows timed pictures only, each made for one instant on screen (the code that makes them asks the
-    // time line, app/src/dw5xl_smooth_time.h). The display is a test display so far (PS2X_TEST_DISPLAY=<Hz>|follow);
-    // real displays come with P2.5a's platform code. A field's own picture is still taken every field (tests save
-    // it) but is not shown while timed pictures cover the present.
-    static const bool s_smoothShow = [] { const char *v = std::getenv("PS2X_SMOOTH_SHOW"); return v && *v && *v != '0'; }();
+    // Issue 049 v3.5 (P2.5c): with in-between pictures on, in a battle the window shows timed pictures only, each made
+    // for one instant on screen (the code that makes them asks the time line, app/src/dw5xl_smooth_time.h), on a test
+    // display (PS2X_TEST_DISPLAY=<Hz>|follow) or the real one. A field's own picture is still taken every field (tests
+    // save it) but is not shown while timed pictures cover the present. v3.18: they are on while FRAME RATE is above
+    // the game's 50 (the game says so, display_clock::setPicturesOn) and follow it while the game runs; DW5XL-DEBUG
+    // PS2X_SMOOTH_SHOW=1 (the tests) switches them on from the start.
     using SmoothClock = std::chrono::steady_clock;
     namespace dc = ps2x::display_clock;
+    if (const char *v = std::getenv("PS2X_SMOOTH_SHOW"); v && *v && *v != '0')
+        dc::setPicturesOn(true);
     dc::Grid displayGrid;
     const bool haveDisplay = dc::parseTestDisplay(std::getenv("PS2X_TEST_DISPLAY"), dc::nowMs(), displayGrid);
     if (haveDisplay)
@@ -4124,8 +4127,14 @@ void PS2Runtime::run()
         }
     };
     float hudGameFps = 0.0f, hudVsyncRate = 0.0f;
-    const auto hudNumbers = [this, &hudGameFps, &hudVsyncRate](float frameMs, uint64_t currentVsync)
+    // DW5XL issue 049 v3.18: new pictures the window showed (the game's and the in-between ones), and their rate for
+    // the FPS line.
+    uint64_t hudShownPictures = 0u;
+    float hudPictureRate = 0.0f;
+    const auto hudNumbers = [this, &hudGameFps, &hudVsyncRate, &hudShownPictures, &hudPictureRate](float frameMs, uint64_t currentVsync)
     {
+        static uint64_t s_lastShownPictures = 0;
+        static float s_pictureRate = 0.0f;
         static auto s_lastFpsTime = std::chrono::steady_clock::now();
         static uint64_t s_lastVsyncTick = 0;
         static int64_t s_lastVsyncNs = 0;
@@ -4172,11 +4181,14 @@ void PS2Runtime::run()
                     s_gameFps = static_cast<float>(frames / elapsedFps);
                 }
                 // PS2X_HUD_LOG=1 logs the F2 overlay numbers (game FPS, guest VSync, worst host frame) for unattended runs.
+                s_pictureRate = static_cast<float>(static_cast<double>(hudShownPictures - s_lastShownPictures) / elapsedFps);
                 static const bool s_hudLog = [] { const char *v = std::getenv("PS2X_HUD_LOG"); return v && *v && *v != '0'; }();
                 if (s_hudLog)
-                    std::fprintf(stderr, "[hud] tick=%llu fps=%.1f vsync=%.1f frameMs=%.1f maxFrameMs=%.1f\n",
-                                 static_cast<unsigned long long>(currentVsync), s_gameFps, s_vsyncRate, frameMs, s_maxFrameMs);
+                    std::fprintf(stderr, "[hud] tick=%llu fps=%.1f vsync=%.1f frameMs=%.1f maxFrameMs=%.1f pictures=%.1f\n",
+                                 static_cast<unsigned long long>(currentVsync), s_gameFps, s_vsyncRate, frameMs, s_maxFrameMs,
+                                 s_pictureRate);
             }
+            s_lastShownPictures = hudShownPictures;
             s_stateLoads = stateLoads;
             s_lastVsyncTick = tick;
             s_lastVsyncNs = tickNs;
@@ -4187,6 +4199,7 @@ void PS2Runtime::run()
         }
         hudGameFps = s_gameFps;
         hudVsyncRate = s_vsyncRate;
+        hudPictureRate = s_pictureRate;
     };
     // DW5XL (issue 049, amendment v3.12 step 4): the F2 and F8 lines and the state message, drawn by the window
     // (runtime/host_window.h): the boxes, places, sizes and colours the raylib window had (its Fade(BLACK, 0.75),
@@ -4194,8 +4207,8 @@ void PS2Runtime::run()
     // window, unless a test asks for them there (DW5XL-DEBUG PS2X_OVERLAY_HIDDEN=1: window pictures of hidden runs).
     static const bool s_overlayHidden = [] { const char *v = std::getenv("PS2X_OVERLAY_HIDDEN"); return v && *v && *v != '0'; }();
     bool showBuildOverlay = false; // F8: build ID and game tick, to match screenshots with logs (off by default)
-    const auto overlayLines = [this, &showBuildOverlay, &hudGameFps, &hudVsyncRate](uint32_t pictureWidth, uint32_t pictureHeight,
-                                                                                  uint64_t currentVsync)
+    const auto overlayLines = [this, &showBuildOverlay, &hudGameFps, &hudVsyncRate, &hudPictureRate](uint32_t pictureWidth, uint32_t pictureHeight,
+                                                                                                     uint64_t currentVsync)
     {
         using ps2x::host::Colour;
         ps2x::host::Window &window = ps2x::host::window();
@@ -4207,8 +4220,10 @@ void PS2Runtime::run()
         if (showFpsOverlay)
         {
             const uint32_t aaNow = m_gs.getAASamples();
-            const char *fpsText = TextFormat("FPS: %.0f  |  VSync: %.1f  |  Output: %ux (%ux%u)  |  AA: %ux%s",
-                hudGameFps, hudVsyncRate, m_gs.getResolutionScale(), pictureWidth, pictureHeight, aaNow,
+            // Issue 049 v3.18: with in-between pictures on, the pictures on screen a second and the game's rate beside it.
+            const std::string fpsFigure = ps2x::fpsFigure(hudPictureRate, hudGameFps, ps2x::display_clock::picturesOn());
+            const char *fpsText = TextFormat("%s  |  VSync: %.1f  |  Output: %ux (%ux%u)  |  AA: %ux%s",
+                fpsFigure.c_str(), hudVsyncRate, m_gs.getResolutionScale(), pictureWidth, pictureHeight, aaNow,
                 aaNow < s_aaChoice ? TextFormat(" (set %ux, max at this output)", s_aaChoice) : "");
             constexpr int kFontSize = 18;
             const int textW = window.textWidth(kFontSize, fpsText);
@@ -4286,7 +4301,8 @@ void PS2Runtime::run()
         // DW5XL-DEBUG PS2X_DISPLAY_TRACE=1: every report, and every in-between picture's present, as log lines
         // ([display:report], [display:timed]); it asks for the reports without in-between pictures too.
         static const bool s_displayTrace = [] { const char *v = std::getenv("PS2X_DISPLAY_TRACE"); return v && *v && *v != '0'; }();
-        const bool realDisplay = !haveDisplay && (s_smoothShow || s_displayTrace) && window.askShownReports(true);
+        // v3.18: asked for while in-between pictures are on (switchPictures below), or for the trace from the start.
+        bool realDisplay = !haveDisplay && s_displayTrace && window.askShownReports(true);
         dc::RealDisplay realClock;
         std::vector<ps2x::gs::GameWindowReport> shownReports;
         std::vector<ps2x::gs::GameWindowNoAnswer> noAnswers; // amendment v3.13
@@ -4300,7 +4316,7 @@ void PS2Runtime::run()
         bool displayKnown = haveDisplay; // a test display, or the real one once its clock is known
         int realSaid = -1;               // what the log last said of the real display
         uint64_t realChains = 0u;        // the window's swap chains when the clock last started
-        const bool timedOwn = s_smoothShow && (haveDisplay || realDisplay) && m_eeScheduler;
+        bool timedOwn = false;           // in-between pictures are taken and shown at their instants (switchPictures)
         // The renderer memory that draws the pictures is made when the game first makes one (syncPictureGs): the
         // window is attached to its hand-over in the turn after that.
         GS *timedFor = nullptr;
@@ -4323,6 +4339,7 @@ void PS2Runtime::run()
             double atMs = 0.0;         // the instant it is to be on screen: its place, on a fixed-rate display the
                                        // refresh at or after it (0: at once: no place, or it had passed when the picture came)
             bool onLine = false;       // a time line was running for its frame
+            bool onGrid = true;        // v3.19: its place is on the rate's grid (off it: shown only where no in-between came)
         };
         std::deque<OwnWaiting> ownWaiting;
         double takenAtMs = -1e300; // fixed rate: the refresh the last own picture shown at its place was for
@@ -4343,27 +4360,70 @@ void PS2Runtime::run()
         std::vector<ps2x::gs::GameWindowFieldDone> fieldsDone;
         dc::CardClock cardClock;
         double cardOwnMs = 0.0; // step 2: the card's time for the game's own drawing since the last field's picture
-        if (timedOwn)
+        // v3.18: in-between pictures follow FRAME RATE while the game runs (display_clock::picturesOn, set by the game):
+        // switched on and off here, between two turns. On: the driver's reports are asked for (the real display), the
+        // pictures are taken on the graphics card and shown at their instants. Off: as without them, the reports let go
+        // (unless the trace asks for them), what was waiting for a place dropped.
+        bool picturesActive = false;
+        const auto switchPictures = [&](bool on)
         {
-            ps2x_dev::s_inBetween.readerOwnsReads = true; // collect() leaves the reads alone: there are none to read
-            ps2x_dev::s_inBetween.dropWindowPicture = [&window](uint64_t id) { window.dropTimed(id); };
-            setPictureReadSubmitted([this, &timedMutex, &timedStartedAt] {
+            picturesActive = on;
+            if (on)
+            {
+                if (!haveDisplay && !realDisplay)
+                    realDisplay = window.askShownReports(true);
+                timedOwn = (haveDisplay || realDisplay) && m_eeScheduler;
+                if (timedOwn)
+                {
+                    ps2x_dev::s_inBetween.readerOwnsReads = true; // collect() leaves the reads alone: there are none to read
+                    ps2x_dev::s_inBetween.dropWindowPicture = [&window](uint64_t id) { window.dropTimed(id); };
+                    setPictureReadSubmitted([this, &timedMutex, &timedStartedAt] {
+                        {
+                            std::lock_guard<std::mutex> lock(timedMutex);
+                            timedStartedAt.push_back(dc::nowMs());
+                        }
+                        m_eeScheduler->wakePresentationWait();
+                    });
+                    window.onTimedFinished([this] { m_eeScheduler->wakePresentationWait(); });
+                    window.watchFields(true); // amendment v3.16: when the card has finished the game's own pictures
+                    std::fprintf(stderr, "[window] in-between pictures are taken on the graphics card and shown at their instants\n");
+                }
+                else
+                {
+                    std::fprintf(stderr, "[window] in-between pictures are not shown: %s\n",
+                                 !(haveDisplay || realDisplay) ? "a hidden window has no display; it needs a test display (PS2X_TEST_DISPLAY)"
+                                                               : "the game has no field clock");
+                }
+                return;
+            }
+            if (timedOwn)
+            {
+                setPictureReadSubmitted({});
+                window.onTimedFinished({});
+                window.watchFields(false);
+                ps2x_dev::s_inBetween.dropWindowPicture = nullptr;
+                ps2x_dev::s_inBetween.readerOwnsReads = false;
+                window.attachTimedPictures(nullptr);
+                timedFor = nullptr;
+                ownWaiting.clear();
+                aimedPresents.clear();
                 {
                     std::lock_guard<std::mutex> lock(timedMutex);
-                    timedStartedAt.push_back(dc::nowMs());
+                    timedStartedAt.clear();
                 }
-                m_eeScheduler->wakePresentationWait();
-            });
-            window.onTimedFinished([this] { m_eeScheduler->wakePresentationWait(); });
-            window.watchFields(true); // amendment v3.16: when the card has finished the game's own pictures
-            std::fprintf(stderr, "[window] in-between pictures are taken on the graphics card and shown at their instants\n");
-        }
-        else if (s_smoothShow)
-        {
-            std::fprintf(stderr, "[window] in-between pictures are not shown: %s\n",
-                         !(haveDisplay || realDisplay) ? "a hidden window has no display; it needs a test display (PS2X_TEST_DISPLAY)"
-                                                       : "the game has no field clock");
-        }
+                std::fprintf(stderr, "[window] in-between pictures are off\n");
+            }
+            timedOwn = false;
+            if (realDisplay && !s_displayTrace)
+            {
+                window.askShownReports(false);
+                dc::withdraw();
+                realDisplay = false;
+                displayKnown = haveDisplay;
+                realSaid = -1;
+                realClock.reset();
+            }
+        };
         static const bool s_stats = [] { const char *v = std::getenv("PS2X_PRESENT_STATS"); return v && *v && *v != '0'; }();
         // DW5XL-DEBUG issue 023 / 049 step 7a: the picture trace (see below).
         static const bool s_weaveTrace = [] { const char *v = std::getenv("PS2X_WEAVE_TRACE"); return v && *v && *v != '0'; }();
@@ -4390,9 +4450,13 @@ void PS2Runtime::run()
             lastFrameOrder = shownOrder;
             ++statFetched;
         };
+        if (dc::picturesOn())
+            switchPictures(true);
         while (!isStopRequested() && !gameThreadFinished.load(std::memory_order_acquire))
         {
             keepScreenOn(false); // issue 067
+            if (dc::picturesOn() != picturesActive) // v3.18: FRAME RATE switched the in-between pictures on or off
+                switchPictures(!picturesActive);
             // Issue 027: a state load sets the field number back; the loaded game's fields are new to the window.
             if (const uint64_t loads = stateLoadCount(); loads != shownLoads)
             {
@@ -4775,7 +4839,7 @@ void PS2Runtime::run()
                         waiting.fieldAfterMs = waiting.momentMs + periodMs;
                     }
                     double place = 0.0;
-                    waiting.onLine = dc::takeOwnPlace(paced.field, place);
+                    waiting.onLine = dc::takeOwnPlace(paced.field, place, waiting.onGrid);
                     if (waiting.onLine)
                         waiting.placeMs = place;
                     if (waiting.onLine && place > waiting.readyMs)
@@ -4826,17 +4890,22 @@ void PS2Runtime::run()
                 }
                 if (ownTurn)
                 {
-                    // Amendment v3.14: the game's own pictures are always shown. A field's own picture is shown when
-                    // its moment is later than the one on screen: no timed picture covered it. Otherwise, while timed
-                    // pictures cover the present (one was shown for an instant less than a field ago), it was taken
-                    // (and saved if a test asked) but is not shown.
+                    // A field's own picture is shown when its moment is later than the one on screen: no timed picture
+                    // covered it. Otherwise, while timed pictures cover the present (one was shown for an instant less
+                    // than a field ago), it was taken (and saved if a test asked) but is not shown. Amendment v3.19
+                    // (changes v3.14 point 3): its place is its stretch's end only where that is one of the grid's
+                    // places; elsewhere the refresh after the grid's next place, so it stands in for a missing picture.
                     auto &queue = ps2x_dev::s_inBetween;
-                    if (shown.newPicture && showing.momentMs > queue.lastMomentMs + 0.01)
+                    // v3.19 corrected (G): off the grid it is shown only where no in-between picture came in the last
+                    // field (the game's 50); a late in-between picture is not replaced by it.
+                    const dc::OwnShow decision = dc::ownTurn(showing.onGrid, showing.momentMs, queue.lastMomentMs,
+                                                             dc::nowMs() - queue.lastShownAtMs, fieldPeriodMs, shown.newPicture);
+                    if (decision == dc::OwnShow::Shown)
                     {
                         queue.lastMomentMs = showing.momentMs;
                         showsOwn = true;
                     }
-                    else if (queue.lastShownAtMs >= dc::nowMs() - fieldPeriodMs)
+                    else if (decision == dc::OwnShow::Hidden)
                     {
                         queue.hiddenForStats += s_windowFrameNewPicture ? 1u : 0u;
                         // Amendment v3.16, step 3: its turn came, and a later moment is on screen already: whether
@@ -5130,6 +5199,7 @@ void PS2Runtime::run()
             // taken from one turn's end to the next, as the [hud] frame time is; today's [present:stats] reads its
             // clock at a turn's start, before the wait for the field's picture, so its `slow` does not count that
             // wait and the two are not one measure (issue 049 work log, part 6).
+            hudShownPictures += shown.newPicture ? 1u : 0u; // issue 049 v3.18: the FPS line's pictures a second
             if (s_stats)
             {
                 ++statFrames;

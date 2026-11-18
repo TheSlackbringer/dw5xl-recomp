@@ -81,6 +81,18 @@ namespace dw5xl::smooth
         // picture of that frame (t = 1; amendment v3.15).
         bool haveStretch() const { return m_have && m_haveEnd; }
 
+        // Amendment v3.19 (step 2 corrected, G, owner 2026-11-17): the game's own picture of the frame just placed has
+        // its place at the stretch's end, and is on the grid when that end is one of the step's places (on a display
+        // that follows the window always: its count's pictures are spaced evenly between two own pictures). Off the
+        // grid the window shows it only where no in-between picture came (display_clock::ownTurn): no stand-in.
+        struct OwnPlace
+        {
+            bool have = false;   // a stretch was placed
+            bool onGrid = false;
+            double atMs = 0.0;
+        };
+        OwnPlace ownPlace(const Display &display) const;
+
       private:
         bool m_have = false;      // a frame before exists
         uint32_t m_number = 0;
@@ -240,9 +252,10 @@ namespace dw5xl::smooth
     // Amendment v3.17, fix 2: on a fixed-rate display, the smallest step (a new picture every `step`-th refresh)
     // whose pictures in this frame's stretch are no more than `pictures`, as the time line would make them (a copy
     // of `line` is asked, with the arguments of the frame() call to come). When even `largest` gives more, `largest`
-    // (the caller keeps the last-due `pictures` of them).
+    // (the caller keeps the last-due `pictures` of them). v3.18: no step below `smallest` (FRAME RATE's whole step of
+    // the display, dw5xl_frame_rate.h).
     int stepFor(const TimeLine &line, uint32_t number, double instant, double field, const Display &display, int pictures,
-                int largest);
+                int largest, int smallest = 1);
 
     // Amendment v3.7 (P2.6a): a break in the game's own clock between two frames. The PS2 field clock shows it: a
     // field's number and its start no longer move together. Field `beforeField` began at `beforeStart`, field `field`

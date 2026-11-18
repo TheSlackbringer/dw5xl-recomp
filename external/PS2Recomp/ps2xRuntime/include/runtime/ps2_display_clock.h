@@ -142,6 +142,12 @@ namespace ps2x::display_clock
     // The display is not known any more (a real display whose reports stopped): nothing is published.
     void withdraw();
 
+    // DW5XL issue 049 v3.18: whether in-between pictures are on (FRAME RATE above the game's 50, or the tests'
+    // PS2X_SMOOTH_SHOW=1). The game sets it at a battle frame's start; the window's loop follows it (it asks the
+    // driver for its reports and takes the pictures only while it is on).
+    void setPicturesOn(bool on);
+    bool picturesOn();
+
     // Where between two hand-over deadlines of a real fixed-rate display a picture is handed over: this part of a
     // refresh before its own deadline, so a fifth of a refresh after the deadline before. After a hand-over the
     // graphics card and the system can only add time, never take any away, so the picture gets as much room as
@@ -201,6 +207,22 @@ namespace ps2x::display_clock
     // places of the fields before it.
     void announceOwn(uint64_t field, double atMs);
     bool takeOwnPlace(uint64_t field, double &atMs);
+    // DW5XL issue 049, amendment v3.19: whether a field's own picture is shown when its turn comes: only when the
+    // picture on screen shows an older moment than it (no in-between picture covered its moment). Off the grid its
+    // turn is the place after the in-between picture that should cover it, so it stands in only for a missing one.
+    bool ownStandsIn(double ownMomentMs, double momentOnScreenMs);
+    // Amendment v3.19 corrected (G, owner 2026-11-17): what the window does at a game's own picture's turn. On the grid
+    // (a display that follows the window, with a count a frame): shown when its moment is the newest. Off the grid it
+    // never stands in. Either way, while in-between pictures come (one shown within the last two fields: a single late
+    // one at 60 or 80 a second leaves a gap longer than one field) and it is not shown, it is taken but not shown;
+    // where none came, it is shown: the game's 50 (`Fallback`). The game also marks the own picture of a frame that got
+    // no in-between pictures as on the grid, so it is shown at its place.
+    enum class OwnShow { Shown, Hidden, Fallback };
+    OwnShow ownTurn(bool onGrid, double ownMomentMs, double momentOnScreenMs, double sinceInBetweenMs, double fieldMs,
+                    bool newPicture);
+    // The place announced with whether it is on the grid (v3.19); announceOwn() alone: on the grid.
+    void announceOwnPlace(uint64_t field, double atMs, bool onGrid);
+    bool takeOwnPlace(uint64_t field, double &atMs, bool &onGrid);
 
     // The window's next turn while pictures are timed (amendment v3.15): which picture is next, an in-between one
     // or the game's own, and when. Pure: every time is passed in.

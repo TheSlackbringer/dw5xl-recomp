@@ -14,6 +14,7 @@
 #include "dw5xl_menu_assets.h"
 #include "ipu_idec.h"
 #include "dw5xl_pc_settings.h"
+#include "dw5xl_frame_rate.h"
 #include "dw5xl_widescreen.h"
 #include "dw5xl_main_menu.h"
 #include "imgui.h"
@@ -591,7 +592,7 @@ namespace {
 std::mutex g_mutex;
 Snapshot g_state;                                  // guarded by g_mutex
 std::atomic<bool> g_open{false};                   // the Options menu's screen is open
-constexpr int kValueCount[kRows] = {2, 3, 5, 2, 2, 3, kFovValues, 2, 0};
+constexpr int kValueCount[kRows] = {2, 3, 5, 2, 2, 3, kFovValues, 2, 1, 0};   // FRAME RATE: the screen's row (frameRateValues)
 }
 // DW5XL-DEBUG issue 023 3S: PS2X_PCSETTINGS_TRACE=1 logs opening, closing and every navigation input.
 bool trace() { static const bool on = [] { const char *v = std::getenv("PS2X_PCSETTINGS_TRACE"); return v && *v == '1'; }(); return on; }
@@ -620,12 +621,14 @@ bool input(Input in)
     std::lock_guard<std::mutex> lock(g_mutex);
     Snapshot &s = g_state;
     const Snapshot before = s;
-    int *value[kRows] = {&s.values.vsync, &s.values.resolution, &s.values.antiAliasing, &s.values.display, &s.values.showFps, &s.values.aspect, &s.values.fov, &s.values.sharpen, nullptr};
-    const int rows = s.page == PageMenu ? kMenuChoices : kPageRows;
+    int *value[kRows] = {&s.values.vsync, &s.values.resolution, &s.values.antiAliasing, &s.values.display, &s.values.showFps, &s.values.aspect, &s.values.fov, &s.values.sharpen, &s.values.frameRate, nullptr};
+    const int rows = pageRows(s.page);
     int *current = s.page == PageMenu ? nullptr : value[kPages[s.page - 1][s.row]];
     const Row onRow = s.page == PageMenu ? RowDefault : kPages[s.page - 1][s.row];
     // Issue 068: the ANTI-ALIASING row has only the values that have an effect (the window thread keeps the number).
-    const int count = s.page == PageMenu ? 0 : onRow == RowAntiAliasing ? std::min(s.antiAliasingValues, kValueCount[onRow]) : kValueCount[onRow];
+    // Issue 049 v3.18: the FRAME RATE row has the values of the screen the window is on (the window thread keeps it).
+    const int count = s.page == PageMenu ? 0 : onRow == RowAntiAliasing ? std::min(s.antiAliasingValues, kValueCount[onRow])
+                    : onRow == RowFrameRate ? std::max(1, s.frameRateValues) : kValueCount[onRow];
     switch (in) {
     case Input::Up: s.row = (s.row + rows - 1) % rows; break;
     case Input::Down: s.row = (s.row + 1) % rows; break;
@@ -634,12 +637,15 @@ bool input(Input in)
     case Input::Default:                                // only the page being looked at
         if (s.page != PageMenu) {
             const Values defaults;
-            for (const Row row : kPages[s.page - 1])
+            for (int i = 0; i < rows; ++i) {
+                const Row row = kPages[s.page - 1][i];
                 if (value[row]) {
                     *value[row] = row == RowVsync ? defaults.vsync : row == RowScale ? defaults.resolution : row == RowAntiAliasing ? defaults.antiAliasing
-                        : row == RowDisplay ? defaults.display : row == RowShowFps ? defaults.showFps : row == RowAspect ? defaults.aspect : row == RowFov ? defaults.fov : defaults.sharpen;
+                        : row == RowDisplay ? defaults.display : row == RowShowFps ? defaults.showFps : row == RowAspect ? defaults.aspect
+                        : row == RowFov ? defaults.fov : row == RowFrameRate ? defaults.frameRate : defaults.sharpen;
                     s.touched |= 1u << row;
                 }
+            }
             s.changed = true;
         }
         break;
@@ -665,6 +671,18 @@ void syncAntiAliasingRow(int values, int drawn)
     if (g_state.antiAliasingValues == values && (g_state.changed || g_state.values.antiAliasing == drawn)) return;
     g_state.antiAliasingValues = values;
     if (!g_state.changed) g_state.values.antiAliasing = drawn;
+    ++g_state.version;
+}
+// Issue 049 v3.18: as the anti-aliasing row: a change not applied yet is kept; otherwise the row follows the screen.
+void syncFrameRateRow(int values, int inUse)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    values = std::max(1, values);
+    inUse = std::max(0, std::min(inUse, values - 1));
+    if (g_state.frameRateValues == values && (g_state.changed || g_state.values.frameRate == inUse)) return;
+    g_state.frameRateValues = values;
+    if (!g_state.changed) g_state.values.frameRate = inUse;
+    else g_state.values.frameRate = std::min(g_state.values.frameRate, values - 1);
     ++g_state.version;
 }
 // Issue 027 v4: PC SETTINGS opened from the in-play MENU starts at its first row, with the current settings.
@@ -1044,6 +1062,7 @@ bool takeDiscsStep() { return g_discsStep.exchange(false, std::memory_order_acq_
 bool frame(bool allowOpen)
 {
     if (!g_runtime) return false;
+    dw5xl::framerate::noteScreen();                   // issue 049 v3.18: the screen's rate, for the game's thread too
     sizeWindowForAspect();
     const std::string script = scriptAction();
     std::string shot;
@@ -1091,20 +1110,26 @@ const std::array<std::pair<int, const char *>, 30> kWords{{{0, "SETTINGS"}, {1, 
     {12, "VIBRATION"}, {13, "BOW CONTROL"}, {14, "SETUP"}, {15, "SYSTEM"}, {16, "BGM VOLUME"}, {17, "SE VOLUME"},
     {18, "SOUND TEST"}, {19, "SAVE"}, {20, "LOAD"}, {22, "ENDING - WEI"}, {23, "ENDING - WU"}, {24, "ENDING - SHU"},
     {25, "ENDING - OTHER"}, {26, "OTHER"}, {27, "OPENING EDIT"}, {28, "VARIATIONS"}, {29, "REPEAT"}, {30, "PLAY"}, {31, "MAP EVENT"}}};
-const char *kLabels[8] = {"VSYNC", "RENDER SCALE", "ANTI-ALIASING", "DISPLAY", "SHOW FPS", "ASPECT RATIO", "FIELD OF VIEW", "SHARPEN"};
+constexpr int kLabelCount = 9;                        // the rows before DEFAULT (dw5xl::pcsettings::Row)
+const char *kLabels[kLabelCount] = {"VSYNC", "RENDER SCALE", "ANTI-ALIASING", "DISPLAY", "SHOW FPS", "ASPECT RATIO", "FIELD OF VIEW", "SHARPEN", "FRAME RATE"};
 const char *kPageLabels[2] = {"GRAPHICS", "DISPLAY"};
 const char *kPageHelp[2] = {"How the picture is drawn.", "How the picture is shown on your screen."};
 const char *kHelp[kRows] = {"Waits for each display refresh: no tearing.", "How much detail the game draws.",
                             "Smooths the edges of the picture.", "Plays in a window or fullscreen.",
                             "Shows the frame rate in the top left corner (also F2).",
-                            "The shape of the whole game. Choose your screen's shape; in battle you see more.", "How far you see in battle.", "Crisper edges, above 1X. Adds some grain.", "Restores this page's settings."};
+                            "The shape of the whole game. Choose your screen's shape; in battle you see more.", "How far you see in battle.", "Crisper edges, above 1X. Adds some grain.",
+                            "Pictures a second in battles; menus and movies stay at 50.",   // issue 049 v3.18
+                            "Restores this page's settings."};
 constexpr uint32_t kScales[3] = {1, 2, 4};            // (anti-aliasing's values: runtime/gs/gs_aa_choice.h, issue 068)
 
 struct Tex { uint64_t id = 0; int w = 0, h = 0; };    // id: the window's picture (ps2x::host::Window::makeTexture);
                                                       // w, h: the picture's size in its source texels
 struct Assets {
     bool tried = false, ok = false;
-    Tex label[8], pageLabel[2], pageHelp[2], labelDefault, onOff[2][2];          // onOff[ON/OFF][white/yellow]
+    Tex label[kLabelCount], pageLabel[2], pageHelp[2], labelDefault, onOff[2][2];   // onOff[ON/OFF][white/yellow]
+    float yellow[3] = {1.0f, 1.0f, 1.0f};             // white letters times this: the game's current-value yellow
+    std::map<std::string, Tex> frameRate;             // issue 049 v3.18: FRAME RATE values in the number font, yellow
+                                                      // (made when first shown: a screen's row is known only then)
     Tex aspect[dw5xl::widescreen::kAspects][2], fov[dw5xl::pcsettings::kFovValues];   // aspect: white / yellow
     Tex word[2][2];                                   // WINDOW / FULLSCREEN, white / yellow
     Tex number[2][5][2];                              // [resolution / anti-aliasing][value][white / yellow]
@@ -1227,7 +1252,7 @@ void buildAssets()
         }
         return buildWord(ls, 9, 2, 4);
     };
-    for (int i = 0; i < 8; ++i) { const MImage w = word(kLabels[i]); if (!w.w) return fail(kLabels[i]); A.label[i] = upload(w); }
+    for (int i = 0; i < kLabelCount; ++i) { const MImage w = word(kLabels[i]); if (!w.w) return fail(kLabels[i]); A.label[i] = upload(w); }
     for (int i = 0; i < 2; ++i) { const MImage w = word(kPageLabels[i]); if (!w.w) return fail(kPageLabels[i]); A.pageLabel[i] = upload(w); }
     // Issue 027 v4: the MENU's rows and the state lists' words
     for (int i = 0; i < kMenuRows; ++i) { const MImage w = word(kMenuLabels[i]); if (!w.w) return fail(kMenuLabels[i]); A.menuLabel[i] = upload(w); }
@@ -1254,6 +1279,7 @@ void buildAssets()
     for (size_t i = 0; i < yellow.rgba.size(); i += 4) if (yellow.rgba[i + 3] > 200) { for (int c = 0; c < 3; ++c) ys[c] += yellow.rgba[i + c]; ++yn; }
     for (size_t i = 0; i < white.rgba.size(); i += 4) if (white.rgba[i + 3] > 200) { for (int c = 0; c < 3; ++c) ws[c] += white.rgba[i + c]; ++wn; }
     float k[3]; for (int c = 0; c < 3; ++c) k[c] = float((ys[c] / std::max(yn, 1)) / std::max(1.0, ws[c] / std::max(wn, 1)));
+    for (int c = 0; c < 3; ++c) A.yellow[c] = k[c];
     const char *words[2] = {"WINDOW", "FULLSCREEN"};
     for (int i = 0; i < 2; ++i) { const MImage w = word(words[i]); if (!w.w) return; A.word[i][0] = upload(w); A.word[i][1] = upload(tinted(w, k)); }
     const char *answers[2] = {"YES", "NO"};
@@ -1513,6 +1539,13 @@ void applyChanges(const dw5xl::pcsettings::Snapshot &s)
     ps2x::settings::saveText("sharpen", s.values.sharpen == 0 ? "on" : "off");
     if (dw5xl::widescreen::aspect() != s.values.aspect) dw5xl::widescreen::setAspect(dw5xl::widescreen::Aspect(s.values.aspect));
     if (dw5xl::widescreen::fov() != 80 + s.values.fov * 5) dw5xl::widescreen::setFov(80 + s.values.fov * 5);
+    // Issue 049 v3.18: what is saved changes only when the player chose a value of FRAME RATE (a step, or DEFAULT);
+    // the value is the screen's, and what follows the screen is saved (dw5xl_frame_rate.h).
+    if (s.touched & (1u << RowFrameRate)) {
+        const std::vector<dw5xl::framerate::Value> row = dw5xl::framerate::row(dw5xl::framerate::screenHz());
+        const int i = std::max(0, std::min(s.values.frameRate, int(row.size()) - 1));
+        dw5xl::framerate::choose(dw5xl::framerate::choiceOf(row[size_t(i)]));
+    }
     clearChanged();
 }
 }
@@ -1557,6 +1590,7 @@ void drawOverlay()
         v.aspect = dw5xl::widescreen::aspect();
         v.fov = (dw5xl::widescreen::fov() - 80) / 5;
         v.sharpen = g_runtime->presentSharpen() ? 0 : 1;
+        v.frameRate = dw5xl::framerate::inUse(dw5xl::framerate::current(), dw5xl::framerate::row(dw5xl::framerate::screenHz()));
         setValues(v);
         s = snapshot();
     }
@@ -1566,6 +1600,9 @@ void drawOverlay()
         // now, and shows the one that is drawn (runtime/gs/gs_aa_choice.h).
         GS &gs = g_runtime->gs();
         syncAntiAliasingRow(ps2x::gs::aa::values(gs.getMaxAASamples()), ps2x::gs::aa::index(gs.getAASamples()));
+        // Issue 049 v3.18: the FRAME RATE row of the screen the window is on now (it may have been moved)
+        const std::vector<dw5xl::framerate::Value> row = dw5xl::framerate::row(dw5xl::framerate::screenHz());
+        syncFrameRateRow(int(row.size()), dw5xl::framerate::inUse(dw5xl::framerate::current(), row));
         s = snapshot();
     }
     if (!g_assets.tried) buildAssets();
@@ -1627,12 +1664,36 @@ void drawOverlay()
     const Tex &pageName = A.pageLabel[s.page - 1];     // which page, at the title's right
     image(dl, m, pageName, 490.0f - float(pageName.w), 26, float(pageName.w), 28);
     const auto &rows = kPages[s.page - 1];
-    const auto screenRow = [](int r) { return r == kPageRows - 1 ? r + 1 : r; };   // an empty row before DEFAULT
+    const int pageRowCount = pageRows(s.page);
+    const auto screenRow = [pageRowCount](int r) { return r == pageRowCount - 1 ? r + 1 : r; };   // an empty row before DEFAULT
     image(dl, m, A.glow, 0, 100.0f + 34.0f * screenRow(s.row) - 2, 144, 32, IM_COL32(255, 208, 96, 128));
     int labelW = 0; for (const Tex &t : A.label) labelW = std::max(labelW, t.w);
     const float valueX = std::max(184.0f, 24.0f - 4.0f + float(labelW) + 14.0f);
-    const int values[8] = {s.values.vsync, s.values.resolution, s.values.antiAliasing, s.values.display, s.values.showFps, s.values.aspect, s.values.fov, s.values.sharpen};
-    for (int i = 0; i < kPageRows; ++i) {
+    const int values[kLabelCount] = {s.values.vsync, s.values.resolution, s.values.antiAliasing, s.values.display, s.values.showFps, s.values.aspect, s.values.fov, s.values.sharpen, s.values.frameRate};
+    // Issue 049 v3.18: a row that shows one value at a time (FIELD OF VIEW, FRAME RATE) has arrows either side of it,
+    // the arrow on a side left out at the first or the last value; the value keeps its place. Drawn here (the game's
+    // pictures of these pages have no arrow): the values' white with a dark edge, about the digits' height.
+    const auto oneValue = [&](const Tex &t, float x, float y, bool more, bool fewer) {
+        constexpr float kArrowW = 8.0f, kArrowH = 14.0f, kGap = 8.0f;
+        const float cy = y + 4.0f + 10.0f;                             // the digits' middle (drawn at y + 4, 20 high)
+        const auto arrow = [&](float x0, bool right) {
+            const float tip = right ? x0 + kArrowW : x0, back = right ? x0 : x0 + kArrowW;
+            const float px[3] = {back, back, tip}, py[3] = {cy - kArrowH / 2, cy + kArrowH / 2, cy};
+            const float cx = (2.0f * back + tip) / 3.0f;               // the dark edge: the same triangle, grown about its middle
+            ImVec2 edge[3], fill[3];
+            for (int k = 0; k < 3; ++k) {
+                edge[k] = m.at(cx + (px[k] - cx) * 1.3f, cy + (py[k] - cy) * 1.15f);
+                fill[k] = m.at(px[k], py[k]);
+            }
+            dl->AddTriangleFilled(edge[0], edge[1], edge[2], IM_COL32(20, 20, 20, 255));
+            dl->AddTriangleFilled(fill[0], fill[1], fill[2], IM_COL32(226, 226, 226, 255));
+        };
+        const float w = 12.0f * float(t.w) / 16.0f;
+        if (fewer) arrow(x, false);
+        image(dl, m, t, x + kArrowW + kGap, y + 4, w, 20);
+        if (more) arrow(x + kArrowW + kGap + w + kGap, true);
+    };
+    for (int i = 0; i < pageRowCount; ++i) {
         const Row r = rows[i];
         const float y = 100.0f + 34.0f * screenRow(i);
         const ImU32 labelTint = i == s.row ? IM_COL32_WHITE : IM_COL32(160, 160, 160, 255);
@@ -1641,8 +1702,17 @@ void drawOverlay()
         separator(dl, m, y + 27, 448, 496);
         float x = valueX;
         if (r == RowFov) {                                             // one value at a time
-            const Tex &t = A.fov[values[r]];
-            image(dl, m, t, x, y + 4, 12.0f * float(t.w) / 16.0f, 20);
+            oneValue(A.fov[values[r]], x, y, values[r] + 1 < kFovValues, values[r] > 0);
+            continue;
+        }
+        if (r == RowFrameRate) {                                       // issue 049 v3.18: the screen's row, one value at a time
+            const std::vector<dw5xl::framerate::Value> row = dw5xl::framerate::row(dw5xl::framerate::screenHz());
+            const int at = std::max(0, std::min(values[r], int(row.size()) - 1));
+            const std::string text = dw5xl::framerate::label(row[size_t(at)]);
+            auto found = g_assets.frameRate.find(text);
+            if (found == g_assets.frameRate.end())
+                found = g_assets.frameRate.emplace(text, upload(tinted(numberImage(A.digits, text), A.yellow))).first;
+            oneValue(found->second, x, y, at + 1 < int(row.size()), at > 0);
             continue;
         }
         const int count = r == RowScale || r == RowAspect ? 3 : r == RowAntiAliasing ? std::max(1, std::min(s.antiAliasingValues, 5)) : 2;

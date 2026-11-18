@@ -66,6 +66,7 @@
 //   game= picture= same=".
 //   PS2X_SMOOTH_DEVICE2=0 and PS2X_SMOOTH_AT_SEND=1 asked for ways that no longer exist (the pictures through the
 //   game's device; pictures made at the send): a line says so, and the pictures are made as described above.
+#include "dw5xl_frame_rate.h"
 #include "dw5xl_smooth_list.h"
 #include "dw5xl_smooth_time.h"
 #include "runtime/ps2_hold_trace.h"
@@ -79,6 +80,7 @@
 #include "runtime/gs/gs_frontend.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -339,6 +341,38 @@ struct ClockWatch {
     double instantMs = 0.0;
 };
 ClockWatch g_clock;
+// Amendment v3.18 (P2.5e): FRAME RATE switches the in-between pictures on and off while the game runs. It is taken
+// at every frame start (sendN), so all hooks of a frame agree; at 50 every hook only calls the game's own function.
+// The tests' PS2X_SMOOTH_PROTO=<n>:rollback[:read] forces them on with its count (g_forced), as before.
+bool g_forced = false;
+std::atomic<bool> g_on{false};
+dw5xl::framerate::Value g_rate;                     // the value in use, taken with g_on
+void takeFrameRate()
+{
+    if (g_forced) {
+        g_on.store(true, std::memory_order_relaxed);
+        return;
+    }
+    const dw5xl::framerate::Value v = dw5xl::framerate::inUseNow();
+    const bool on = !(v.kind == dw5xl::framerate::Kind::Number && v.hz <= dw5xl::framerate::kOriginal);
+    const bool was = g_on.load(std::memory_order_relaxed);
+    if (on != was || !(v == g_rate)) {
+        std::fprintf(stderr, "[smooth] FRAME RATE %s (screen %d Hz): in-between pictures %s\n",
+                     dw5xl::framerate::label(v).c_str(), dw5xl::framerate::screenHz(), on ? "on" : "off");
+        if (on && !was) {                           // the frames before were not watched: the line starts again
+            g_clock.pending = true;
+            g_clock.allPages = true;
+            g_clock.have = false;
+            g_beforeFrame = ~0ull;
+        }
+        if (!on && was) ps2x::display_clock::voidFrom(0.0);
+    }
+    g_rate = v;
+    g_on.store(on, std::memory_order_relaxed);
+    ps2x::display_clock::setPicturesOn(on);
+}
+bool active() { return g_on.load(std::memory_order_relaxed); }   // v3.18: the pictures are on in this frame
+uint64_t g_ownOnGrid = 0, g_ownStandIn = 0;         // v3.19: the game's own pictures announced on the grid / to stand in
 // v3.14 (2026-11-16): the break was two frames for one field: the game's frames and the field clock fell out of step.
 // That is no pause of the game's (the MENU, a save: time passes and the fields stand) but the game disturbed
 // (measured 2026-11-15 at 4X: four such breaks in the 2.5 seconds in which three pictures a frame were more than the
@@ -388,20 +422,20 @@ void objectMatrix(dw5xl::smooth::TagKind kind, const uint8_t *ram, R5900Context 
 
 void matrixBlock(uint8_t *ram, R5900Context *ctx, PS2Runtime *runtime)
 {
-    objectMatrix(dw5xl::smooth::TagKind::Matrix, ram, ctx, runtime);
+    if (active()) objectMatrix(dw5xl::smooth::TagKind::Matrix, ram, ctx, runtime);
     originalMatrixBlock(ram, ctx, runtime);
 }
 
 void litBlock(uint8_t *ram, R5900Context *ctx, PS2Runtime *runtime)
 {
-    objectMatrix(dw5xl::smooth::TagKind::LitMatrix, ram, ctx, runtime);
+    if (active()) objectMatrix(dw5xl::smooth::TagKind::LitMatrix, ram, ctx, runtime);
     originalLitBlock(ram, ctx, runtime);
 }
 
 void cameraBlock(uint8_t *ram, R5900Context *ctx, PS2Runtime *runtime)
 {
     const uint32_t builder = getRegU32(ctx, 4) & 0x01FFFFFCu, view = getRegU32(ctx, 5);
-    if (builder + 4u <= PS2_RAM_SIZE && view < kViews) {
+    if (active() && builder + 4u <= PS2_RAM_SIZE && view < kViews) {
         // The view's matrices as they are now: the block gets copies of them, and other packets of this pass too.
         dw5xl::smooth::Camera camera;
         camera.view = view;
@@ -863,6 +897,17 @@ void makePictures(uint8_t *ram, PS2Runtime *runtime, uint32_t list, bool tte, co
             display.period = grid.periodMs;
             display.origin = grid.originMs;
             const double fieldMs = at.fieldMs;
+            // Amendment v3.18: FRAME RATE's value sets the grid the pictures are placed on and how many a frame may
+            // get (dw5xl_frame_rate.h, gridFor): a whole step of a fixed-rate display keeps that display with a
+            // smallest step; another rate is a grid of its own; UNLOCKED on a display that follows has no top rate.
+            // The head start stays the real display's. The tests' forced count keeps the display as it is.
+            int smallestStep = 1;
+            if (!g_forced) {
+                const dw5xl::framerate::Grid rate = dw5xl::framerate::gridFor(g_rate, display, fieldMs);
+                display = rate.display;
+                smallestStep = rate.smallest;
+                g_copies = static_cast<unsigned>(std::max(0, rate.most));
+            }
             // What the window reported since the last frame: every picture feeds the head start's measure and its
             // frame's note.
             // The line starts (again) with this frame: the frames did not follow one another (another scene in
@@ -923,7 +968,7 @@ void makePictures(uint8_t *ram, PS2Runtime *runtime, uint32_t list, bool tte, co
                 }
             }
             // Frames whose pictures are all reported and whose next list has come (this one, for the newest note).
-            g_budget.configure(grid.follows, grid.periodMs, fieldMs, static_cast<int>(g_copies));
+            g_budget.configure(display.follows, display.period, fieldMs, static_cast<int>(g_copies));
             if (restart) {                          // the line starts (again): its first seconds are not judged
                 g_notes.clear();
                 // Measured 2026-11-11: the first frames after a state load are rough. They teach nothing (until
@@ -1041,9 +1086,9 @@ void makePictures(uint8_t *ram, PS2Runtime *runtime, uint32_t list, bool tte, co
             // Amendment v3.17, fix 2: on a fixed-rate display the smallest step whose pictures in this frame's
             // stretch fit the count (the last-due are kept below when even the largest step gives more).
             const int step = g_step > 0 ? g_step
-                             : grid.follows ? 1
+                             : display.follows ? 1
                                             : dw5xl::smooth::stepFor(g_line, static_cast<uint32_t>(g_newFrames), instantMs,
-                                                                     fieldMs, display, budget, g_budget.largestStep());
+                                                                     fieldMs, display, budget, std::max(g_budget.largestStep(), smallestStep), smallestStep);
             g_line.setStep(step);
             g_line.setPerFrame(g_perFrame > 0 ? g_perFrame : g_budget.perFrame());
             std::vector<dw5xl::smooth::Picture> asked;
@@ -1053,10 +1098,6 @@ void makePictures(uint8_t *ram, PS2Runtime *runtime, uint32_t list, bool tte, co
                 dc::voidFrom(moved);                // the line moved on: earlier pictures for later instants are void
                 ++g_asked.moved;
             }
-            // Amendment v3.15: the game's own picture of this frame has its place where the frame's stretch ends
-            // (t = 1), whether or not in-between pictures are made for the stretch. The window shows it there.
-            if (g_line.haveStretch())
-                dc::announceOwn(at.sendField, g_line.shownUntil());
             if (asked.size() > g_copies) {
                 g_asked.capped += asked.size() - g_copies;
                 asked.resize(g_copies);
@@ -1064,17 +1105,26 @@ void makePictures(uint8_t *ram, PS2Runtime *runtime, uint32_t list, bool tte, co
             // No more than decided (where even the largest step gives more): the last-due are kept.
             if (g_step <= 0 && g_perFrame <= 0 && asked.size() > static_cast<size_t>(budget))
                 asked.erase(asked.begin(), asked.end() - budget);
+            // Amendment v3.19 (changes v3.15; step 2 corrected, G): the game's own picture of this frame has its place at
+            // its stretch's end; on the grid it is shown there as before, off the grid only where no in-between picture
+            // came (the window's display_clock::ownTurn): a late in-between picture is not replaced. A frame that gets
+            // no in-between picture at all counts as on the grid: its own picture is shown at its place (the game's 50).
+            if (const dw5xl::smooth::TimeLine::OwnPlace own = g_line.ownPlace(display); own.have) {
+                const bool shows = own.onGrid || asked.empty();
+                dc::announceOwnPlace(at.sendField, own.atMs, shows);
+                ++(shows ? g_ownOnGrid : g_ownStandIn);
+            }
             // On their own device the pictures are in nobody's way (v3.8, change 1): every picture the time line
             // asks for is started unless its place has passed when its turn comes (v3.17, fix 4). One that is not
             // ready at its instant is left out by the window and tells the head start's measure what it needed; one
             // still being drawn when the next frame's pictures need the device is cut off there (PictureDevice).
             ++g_asked.frames;
             g_asked.none += asked.empty() ? 1u : 0u;
-            if (!asked.empty() && g_loggedStep != (grid.follows ? -g_line.perFrame() : g_line.step())) {
-                g_loggedStep = grid.follows ? -g_line.perFrame() : g_line.step();
+            if (!asked.empty() && g_loggedStep != (display.follows ? -g_line.perFrame() : g_line.step())) {
+                g_loggedStep = display.follows ? -g_line.perFrame() : g_line.step();
                 if (dc::logTimeline())
                     std::fprintf(stderr, "[smooth:rate] refresh=%lld step=%d\n", static_cast<long long>(asked.front().refresh),
-                                 grid.follows ? 1 : g_line.step());
+                                 display.follows ? 1 : g_line.step());
             }
             {
                 FrameNote note;
@@ -1123,8 +1173,8 @@ void makePictures(uint8_t *ram, PS2Runtime *runtime, uint32_t list, bool tte, co
                              "picture costs %.2f ms on the device; the game finished its frames with %.2f ms to spare at least "
                              "(its reserve: %.2f)\n",
                              static_cast<unsigned long long>(g_auto.frames), g_budget.pictures(), g_budget.mostPictures(),
-                             !rateOn ? "off, step " : grid.follows ? "pictures per frame " : "step ",
-                             grid.follows ? g_line.perFrame() : g_line.step(), g_line.headStart(), g_meter.wanted(),
+                             !rateOn ? "off, step " : display.follows ? "pictures per frame " : "step ",
+                             display.follows ? g_line.perFrame() : g_line.step(), g_line.headStart(), g_meter.wanted(),
                              g_meter.largest(),
                              g_headFixed ? ", fixed by a switch" : "", static_cast<unsigned long long>(g_auto.shown),
                              static_cast<unsigned long long>(g_auto.late), static_cast<unsigned long long>(g_auto.skipped),
@@ -1132,6 +1182,10 @@ void makePictures(uint8_t *ram, PS2Runtime *runtime, uint32_t list, bool tte, co
                              static_cast<unsigned long long>(g_auto.heldUp),
                              g_auto.marginSum / with, g_auto.costs ? g_auto.leastMargin : 0.0,
                              static_cast<unsigned long long>(g_auto.past), g_auto.costSum / with, g_auto.leastSpare, reserve);
+                std::fprintf(stderr, "[smooth:own] %llu frames: the game's own picture shown at its place %llu, off the grid %llu\n",
+                             static_cast<unsigned long long>(g_auto.frames), static_cast<unsigned long long>(g_ownOnGrid),
+                             static_cast<unsigned long long>(g_ownStandIn));
+                g_ownOnGrid = g_ownStandIn = 0u;
                 g_auto = Auto{};
             }
         } else {
@@ -1408,14 +1462,14 @@ void atSend(uint8_t *ram, PS2Runtime *runtime, uint32_t list)
 void waitSema(uint8_t *ram, R5900Context *ctx, PS2Runtime *runtime)
 {
     // Before the original: the game thread is paused inside it and does not come back through this hook.
-    if (ctx->pc != kWaitSemaResume && getRegU32(ctx, 31) == kFrameEndWait) frameEnd(ram, runtime);
+    if (active() && ctx->pc != kWaitSemaResume && getRegU32(ctx, 31) == kFrameEndWait) frameEnd(ram, runtime);
     originalWaitSema(ram, ctx, runtime);
 }
 
 void send(uint8_t *ram, R5900Context *ctx, PS2Runtime *runtime)
 {
     const uint32_t ra = getRegU32(ctx, 31), list = getRegU32(ctx, 5);
-    const bool newFrame = ra == kSendNewFrame;
+    const bool newFrame = ra == kSendNewFrame && active();
     if (newFrame && g_device2Check) {
         // Criterion 6d: the game's own list starts here in device order (its end: atSend).
         auto mark = [] {
@@ -1431,7 +1485,9 @@ void send(uint8_t *ram, R5900Context *ctx, PS2Runtime *runtime)
 void sendN(uint8_t *ram, R5900Context *ctx, PS2Runtime *runtime)
 {
     const uint32_t ra = getRegU32(ctx, 31);
-    if (ra == kStartSendA || ra == kStartSendB) {
+    if (ra == kStartSendA || ra == kStartSendB)
+        takeFrameRate();                            // v3.18: on or off for this frame, from FRAME RATE
+    if ((ra == kStartSendA || ra == kStartSendB) && active()) {
         if (ps2x::hold::enabled()) {                // DW5XL-DEBUG PS2X_HOLD_TRACE: the frame start begins here
             g_holdStartMs = ps2x::display_clock::nowMs();
             g_holdStartDevice = ps2x::hold::t_deviceWaitNs;
@@ -1464,25 +1520,36 @@ void swapEnv(uint8_t *ram, R5900Context *ctx, PS2Runtime *runtime)
     // and continues there without coming back through this hook, so nothing may depend on state kept across the call:
     // a flag set here and read in a hook on FUN_00111590 was lost in about 1 frame in 1,600 (more when the GS was
     // behind), and that frame's pictures were drawn with the previous frame's environment, half a line off.
-    if (getRegU32(ctx, 31) == kSwapEnvFromStart)
+    if (active() && getRegU32(ctx, 31) == kSwapEnvFromStart)
         captureEnv(ram, getRegU32(ctx, 4) + ((getRegU32(ctx, 5) & 1u) ? kEnvOdd : kEnvEven));
     originalSwapEnv(ram, ctx, runtime);
 }
 
 void install(PS2Runtime &runtime)
 {
+    // Amendment v3.18: the pictures follow FRAME RATE (PC SETTINGS), shown at their instants and read as in-between
+    // pictures; the hooks are installed whatever its value and only call the game's own functions at 50
+    // (takeFrameRate). The tests' PS2X_SMOOTH_PROTO=<n>:rollback[:read] forces them on with its count, as before.
     const char *proto = std::getenv("PS2X_SMOOTH_PROTO");
-    if (!proto || !*proto) return;
-    char *rest = nullptr;
-    g_copies = static_cast<unsigned>(std::strtoul(proto, &rest, 10));
-    std::string mode(rest ? rest : "");
+    const bool test = proto && *proto;
+    std::string mode;
     const auto takeSuffix = [&mode](const char *suffix) {
         const size_t n = std::strlen(suffix);
         if (mode.size() < n || mode.compare(mode.size() - n, n, suffix) != 0) return false;
         mode.resize(mode.size() - n);
         return true;
     };
-    g_read = takeSuffix(":read");
+    if (test) {
+        char *rest = nullptr;
+        g_copies = static_cast<unsigned>(std::strtoul(proto, &rest, 10));
+        mode = rest ? rest : "";
+        g_read = takeSuffix(":read");
+        g_forced = g_copies > 0u;
+    } else {
+        g_read = true;
+        g_show = true;
+        g_copies = 0u;                              // per frame, from the value in use (frameRateGrid)
+    }
     if (const char *t = std::getenv("PS2X_SMOOTH_TRACE")) g_trace = *t && *t != '0';
     // PS2X_SMOOTH_FIXED_T=<t> (the spec's test switch): every in-between picture at this t; 1 = an unchanged copy of
     // the frame, 0 = the frame with the frame before's values. Without it picture i of n is at t = i / (n + 1).
@@ -1492,7 +1559,8 @@ void install(PS2Runtime &runtime)
     if (g_gif)
         std::fprintf(stderr, "[smooth] effects, gauges and HUD at the in-between rate (PS2X_SMOOTH_GIF): GIF parts paired by "
                      "place, a vertex may move %.0f pixels a frame\n", g_gifLimit);
-    if (const char *v = std::getenv("PS2X_SMOOTH_SHOW")) g_show = *v && *v != '0';
+    // The tests' switch only: with FRAME RATE the pictures are always shown at their instants (v3.18).
+    if (const char *v = std::getenv("PS2X_SMOOTH_SHOW"); test && v) g_show = *v && *v != '0';
     if (const char *v = std::getenv("PS2X_SMOOTH_HEAD_START"); v && *v) {
         g_headFixed = true;
         g_headStart = std::strtod(v, nullptr);
@@ -1504,11 +1572,11 @@ void install(PS2Runtime &runtime)
     if (const char *t = std::getenv("PS2X_SMOOTH_FIXED_T")) {
         if (*t) g_fixedT = std::min(1.0f, std::max(0.0f, std::strtof(t, nullptr)));
     }
-    if (g_copies == 0u) return;
+    if (test && g_copies == 0u) return;
     // The switch's format is "<n>:rollback[:read]" (what the tests pass). The name is an old one: nothing is rolled
     // back. The other modes it had no longer exist: "<n>" alone and ":after" (plain copies of the list, drawn on
     // the game's GS), ":rollback:empty" and ":fullclear".
-    if (mode != ":rollback") {
+    if (test && mode != ":rollback") {
         std::fprintf(stderr, "[smooth] PS2X_SMOOTH_PROTO=%s: this mode no longer exists (the format is "
                      "<n>:rollback[:read]); no in-between pictures\n", proto);
         return;
@@ -1555,8 +1623,12 @@ void install(PS2Runtime &runtime)
     if (const char *v = std::getenv("PS2X_SMOOTH_AT_SEND"); v && *v && *v != '0')
         std::fprintf(stderr, "[smooth] PS2X_SMOOTH_AT_SEND=1: pictures made at the send no longer exist; the pictures "
                      "are made at the game's frame end\n");
-    std::fprintf(stderr, "[smooth] prototype: %u copies of each new frame's list, on the picture GS%s, made at the "
-                 "game's frame end\n", g_copies, g_read ? ", each read out as an in-between picture" : "");
+    if (test)
+        std::fprintf(stderr, "[smooth] prototype: %u copies of each new frame's list, on the picture GS%s, made at the "
+                     "game's frame end\n", g_copies, g_read ? ", each read out as an in-between picture" : "");
+    else
+        std::fprintf(stderr, "[smooth] in-between pictures follow FRAME RATE (PC SETTINGS): off at 50; made at the game's "
+                     "frame end, on the picture GS, each read out as an in-between picture\n");
     std::fprintf(stderr, "[smooth] the pictures are drawn on a GS memory of their own (no rollback on the game's GS)\n");
     {
         // The pictures run on a VIF1/VU1 device of their own: their one path. PS2X_SMOOTH_DEVICE2=0 (or empty) asked
@@ -1564,7 +1636,7 @@ void install(PS2Runtime &runtime)
         if (const char *v = std::getenv("PS2X_SMOOTH_DEVICE2"); v && (!*v || *v == '0'))
             std::fprintf(stderr, "[smooth] PS2X_SMOOTH_DEVICE2=0: the pictures' path through the game's device no "
                          "longer exists; the pictures run on their own device\n");
-        runtime.pictureDevice();                    // made here, before the game runs
+        runtime.pictureDevice();                    // made here, before the game runs (v3.18: also at 50, idle)
         const char *c = std::getenv("PS2X_SMOOTH_DEVICE2_CHECK");
         g_device2Check = c && *c && *c != '0';
         if (g_device2Check)
@@ -1579,7 +1651,7 @@ void install(PS2Runtime &runtime)
                      "each with only what the two lists share\n");
     } else if (g_fixedT >= 0.0f) {
         std::fprintf(stderr, "[smooth] every picture at t = %.3f between the frame before and the frame\n", g_fixedT);
-    } else {
+    } else if (test) {
         std::fprintf(stderr, "[smooth] picture i of %u at t = i / %u between the frame before and the frame\n", g_copies,
                      g_copies + 1u);
     }

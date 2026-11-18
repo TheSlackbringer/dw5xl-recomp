@@ -815,6 +815,77 @@ int main()
               "two frames far apart are two moments, also when the frames between them do not count");
     }
 
+    // ---- Amendment v3.19: where the game's own picture goes (on the grid, or a stand-in place)
+    {
+        const auto run = [](const Display &d, int step, int perFrame, int frames, TimeLine &line, std::vector<Picture> &last) {
+            line.setStep(step);
+            line.setPerFrame(perFrame);
+            for (int f = 1; f <= frames; ++f) {
+                last.clear();
+                line.frame(static_cast<uint32_t>(f), 1000.0 + 20.0 * f, 20.0, d, last);
+            }
+        };
+        {
+            TimeLine line;
+            std::vector<Picture> out;
+            Display d;
+            d.period = 5.0;
+            d.origin = 0.0;
+            line.setStep(1);
+            line.frame(1u, 1020.0, 20.0, d, out);
+            check(!line.ownPlace(d).have, "v3.19: before a stretch is placed, the own picture has no place from the line");
+        }
+        {
+            TimeLine line;
+            std::vector<Picture> out;
+            Display d;
+            d.period = 5.0;                                   // 200 Hz, refresh 0 at 0: a stretch ends on a refresh
+            d.origin = 0.0;
+            run(d, 1, 0, 4, line, out);
+            const TimeLine::OwnPlace own = line.ownPlace(d);
+            check(own.have && own.onGrid && std::fabs(own.atMs - line.shownUntil()) < 1e-9,
+                  "v3.19: a stretch that ends on one of the grid's places: the own picture is on the grid, at the end");
+        }
+        {
+            TimeLine line;
+            std::vector<Picture> out;
+            Display d;
+            d.period = 5.0;
+            d.origin = 1.0;                                   // the refreshes 1 ms off the stretches' ends
+            run(d, 1, 0, 4, line, out);
+            const TimeLine::OwnPlace own = line.ownPlace(d);
+            const double end = line.shownUntil();
+            check(own.have && !own.onGrid && std::fabs(own.atMs - end) < 1e-9,
+                  "v3.19 (G, owner 23:53): a stretch that ends between places: the own picture is off the grid, its place "
+                  "the stretch's end (shown there only where no in-between picture came) (got " + std::to_string(own.atMs) +
+                      ", end " + std::to_string(end) + ")");
+        }
+        {
+            TimeLine line;
+            std::vector<Picture> out;
+            Display d;
+            d.period = 1000.0 / 240.0;                        // 80 on 240 Hz: every third refresh
+            d.origin = 3.0;
+            run(d, 3, 0, 6, line, out);
+            const TimeLine::OwnPlace own = line.ownPlace(d);
+            const bool ends = !out.empty() && std::fabs(out.back().at - line.shownUntil()) < 1e-9;
+            check(own.have && !ends && !own.onGrid && std::fabs(own.atMs - line.shownUntil()) < 1e-9,
+                  "v3.19 (G): with a step of three refreshes the own picture is off the grid, its place the stretch's end");
+        }
+        {
+            TimeLine line;
+            std::vector<Picture> out;
+            Display d;
+            d.follows = true;
+            d.period = 1000.0 / 240.0;
+            run(d, 1, 2, 4, line, out);
+            const TimeLine::OwnPlace own = line.ownPlace(d);
+            check(own.have && own.onGrid && std::fabs(own.atMs - line.shownUntil()) < 1e-9,
+                  "v3.19: on a display that follows the window the own picture is on the grid (the count's pictures lie "
+                  "evenly between two own pictures)");
+        }
+    }
+
     std::printf("%s (%d failed)\n", failures ? "FAIL" : "PASS", failures);
     return failures ? 1 : 0;
 }

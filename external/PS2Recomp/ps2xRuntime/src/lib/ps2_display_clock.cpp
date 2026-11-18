@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <atomic>
 #include <mutex>
 
 namespace ps2x::display_clock
@@ -296,7 +297,12 @@ namespace ps2x::display_clock
         bool g_havePublished = false;
         Grid g_published;
         std::map<uint64_t, Timed> g_announced;
-        std::map<uint64_t, double> g_ownPlaces; // amendment v3.15: field -> the instant its own picture is to be on screen
+        struct OwnPlace
+        {
+            double atMs = 0.0;
+            bool onGrid = true; // v3.19: on the rate's grid (off it the window shows it only where no in-between came)
+        };
+        std::map<uint64_t, OwnPlace> g_ownPlaces; // amendment v3.15: field -> the instant its own picture is to be on screen
         double g_latestMs = 0.0;
         std::vector<Outcome> g_outcomes;
     }
@@ -328,6 +334,13 @@ namespace ps2x::display_clock
             out = g_published;
         return g_havePublished;
     }
+
+    namespace
+    {
+        std::atomic<bool> g_picturesOn{false};
+    }
+    void setPicturesOn(bool on) { g_picturesOn.store(on, std::memory_order_release); }
+    bool picturesOn() { return g_picturesOn.load(std::memory_order_acquire); }
 
     void withdraw()
     {
@@ -370,7 +383,7 @@ namespace ps2x::display_clock
         }
         // The game's own pictures of those instants have no place any more: they are shown as soon as they are there.
         for (auto at = g_ownPlaces.begin(); at != g_ownPlaces.end();)
-            at = at->second >= atMs ? g_ownPlaces.erase(at) : std::next(at);
+            at = at->second.atMs >= atMs ? g_ownPlaces.erase(at) : std::next(at);
     }
 
     double latestAnnouncedMs()
@@ -389,19 +402,46 @@ namespace ps2x::display_clock
 
     void announceOwn(uint64_t field, double atMs)
     {
+        announceOwnPlace(field, atMs, true);
+    }
+
+    void announceOwnPlace(uint64_t field, double atMs, bool onGrid)
+    {
         std::lock_guard<std::mutex> lock(g_mutex);
         if (g_ownPlaces.size() >= 64u) // fields whose pictures never came (a load, a pause): the oldest go
             g_ownPlaces.erase(g_ownPlaces.begin());
-        g_ownPlaces[field] = atMs;
+        g_ownPlaces[field] = OwnPlace{atMs, onGrid};
+    }
+
+    OwnShow ownTurn(bool onGrid, double ownMomentMs, double momentOnScreenMs, double sinceInBetweenMs, double fieldMs,
+                    bool newPicture)
+    {
+        if (onGrid && newPicture && ownStandsIn(ownMomentMs, momentOnScreenMs))
+            return OwnShow::Shown;
+        return sinceInBetweenMs <= 2.0 * fieldMs ? OwnShow::Hidden : OwnShow::Fallback;
+    }
+
+    bool ownStandsIn(double ownMomentMs, double momentOnScreenMs)
+    {
+        return ownMomentMs > momentOnScreenMs + 0.01;
     }
 
     bool takeOwnPlace(uint64_t field, double &atMs)
+    {
+        bool onGrid = true;
+        return takeOwnPlace(field, atMs, onGrid);
+    }
+
+    bool takeOwnPlace(uint64_t field, double &atMs, bool &onGrid)
     {
         std::lock_guard<std::mutex> lock(g_mutex);
         const auto at = g_ownPlaces.find(field);
         const bool have = at != g_ownPlaces.end();
         if (have)
-            atMs = at->second;
+        {
+            atMs = at->second.atMs;
+            onGrid = at->second.onGrid;
+        }
         g_ownPlaces.erase(g_ownPlaces.begin(), g_ownPlaces.upper_bound(field)); // this one and the fields before it
         return have;
     }

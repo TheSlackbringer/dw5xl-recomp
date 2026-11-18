@@ -420,6 +420,25 @@ int main()
         takeCardTimes(own, pictures);
         check(told && own.size() == 1u && pictures.size() == 2u, "the card's times are handed on once, oldest first");
     }
+    // Amendment v3.19: an own picture is shown at its turn only when the picture on screen shows an older moment.
+    check(ownStandsIn(100.0, 95.0), "v3.19: the picture on screen is older than the own picture's moment: it stands in");
+    check(!ownStandsIn(100.0, 105.0), "v3.19: a later moment is on screen (the in-between picture came): it is not shown");
+    check(!ownStandsIn(100.0, 100.0), "v3.19: the same moment is on screen: it is not shown again");
+    // v3.19 corrected (G, owner 2026-11-17 23:53): no stand-in. The window's decision at a game's own picture's turn:
+    // `sinceInBetweenMs` since the last in-between picture was shown, the field 20 ms; "recently" is within two fields
+    // (one late picture at 60 or 80 a second leaves a gap longer than one field).
+    check(ownTurn(true, 100.0, 95.0, 5.0, 20.0, true) == OwnShow::Shown,
+          "G: on the grid, its moment the newest: shown at its place");
+    check(ownTurn(true, 100.0, 105.0, 5.0, 20.0, true) == OwnShow::Hidden,
+          "G: on the grid, a later moment on screen while in-between pictures come: not shown");
+    check(ownTurn(true, 100.0, 105.0, 45.0, 20.0, true) == OwnShow::Fallback,
+          "G: on the grid, no in-between picture within two fields: shown (the game's 50)");
+    check(ownTurn(false, 100.0, 95.0, 5.0, 20.0, true) == OwnShow::Hidden,
+          "G: off the grid while in-between pictures come: not shown, even with its moment the newest (no stand-in)");
+    check(ownTurn(false, 100.0, 95.0, 25.0, 20.0, true) == OwnShow::Hidden,
+          "G: off the grid, one late in-between picture at 80 (25 ms since the last): still not shown");
+    check(ownTurn(false, 100.0, 95.0, 45.0, 20.0, true) == OwnShow::Fallback,
+          "G: off the grid, no in-between picture within two fields: shown (the game's 50)");
     std::printf("%s (%d failed)\n", failures ? "FAIL" : "PASS", failures);
     return failures ? 1 : 0;
 }

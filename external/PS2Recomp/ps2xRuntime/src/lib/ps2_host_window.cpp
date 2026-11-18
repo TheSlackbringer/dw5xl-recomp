@@ -41,6 +41,7 @@ namespace
         }
         void setPosition(int, int) override {}
         int displayWidth() const override { return 0; }
+        int displayHz() const override { return 0; }
         std::vector<std::string> takeDroppedFiles() override { return {}; }
     };
 

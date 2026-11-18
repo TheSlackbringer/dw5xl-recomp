@@ -56,6 +56,9 @@ namespace ps2x::host
         virtual void position(int &x, int &y) const = 0;
         virtual void setPosition(int x, int y) = 0;
         virtual int displayWidth() const = 0; // of the display the window is on; 0: not known
+        // DW5XL issue 049 v3.18: the refresh rate the system gives for the display the window is on, in whole hertz;
+        // 0: not known (a hidden window, no display).
+        virtual int displayHz() const = 0;
         // Files dropped on the window since the last call (UTF-8 paths).
         virtual std::vector<std::string> takeDroppedFiles() = 0;
     };

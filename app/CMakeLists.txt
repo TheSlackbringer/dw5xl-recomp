@@ -75,6 +75,8 @@ add_executable(dw5xl
     src/dw5xl_smooth_gif.cpp
     src/dw5xl_smooth_list.cpp
     src/dw5xl_smooth_time.cpp
+    src/dw5xl_frame_rate.cpp
+    src/dw5xl_frame_rate_setting.cpp
     setup/wizard_console.cpp
 )
 target_include_directories(dw5xl PRIVATE "${DW5XL_GENERATED_DIR}" "${PS2RECOMP_DIR}/ps2xRuntime/src/lib")
@@ -653,6 +655,10 @@ if(DW5XL_BUILD_TESTS)
     add_executable(dw5xl_smooth_time_test tests/smooth_time_test.cpp src/dw5xl_smooth_time.cpp)
     target_include_directories(dw5xl_smooth_time_test PRIVATE src)
     add_test(NAME smooth_time COMMAND dw5xl_smooth_time_test)
+    # DW5XL-TEST issue 049 v3.18 (P2.5e): the FRAME RATE row's values, saving and changing screens; no game data.
+    add_executable(dw5xl_frame_rate_test tests/frame_rate_test.cpp src/dw5xl_frame_rate.cpp src/dw5xl_smooth_time.cpp)
+    target_include_directories(dw5xl_frame_rate_test PRIVATE src "${PS2RECOMP_DIR}/ps2xRuntime/include")
+    add_test(NAME frame_rate COMMAND dw5xl_frame_rate_test)
     add_executable(dw5xl_display_clock_test tests/display_clock_test.cpp "${PS2RECOMP_DIR}/ps2xRuntime/src/lib/ps2_display_clock.cpp")
     target_include_directories(dw5xl_display_clock_test PRIVATE "${PS2RECOMP_DIR}/ps2xRuntime/include")
     add_test(NAME display_clock COMMAND dw5xl_display_clock_test)

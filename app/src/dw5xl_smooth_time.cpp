@@ -298,11 +298,12 @@ namespace dw5xl::smooth
     }
 
     int stepFor(const TimeLine &line, uint32_t number, double instant, double field, const Display &display, int pictures,
-                int largest)
+                int largest, int smallest)
     {
-        largest = std::max(1, largest);
+        smallest = std::max(1, smallest);
+        largest = std::max(smallest, largest);
         std::vector<Picture> out;
-        for (int step = 1; step < largest; ++step)
+        for (int step = smallest; step < largest; ++step)
         {
             TimeLine copy = line;
             copy.setStep(step);
@@ -312,6 +313,26 @@ namespace dw5xl::smooth
                 return step;
         }
         return largest;
+    }
+
+    TimeLine::OwnPlace TimeLine::ownPlace(const Display &display) const
+    {
+        OwnPlace own;
+        if (!haveStretch())
+            return own;
+        own.have = true;
+        own.atMs = m_end;
+        if (display.follows || !(display.period > 0.0))
+        {
+            own.onGrid = true; // the count's pictures lie evenly between two own pictures
+            return own;
+        }
+        // On the grid when the stretch's last picture is the game's own (t = 1, on one of the step's places). Off it
+        // (v3.19 corrected, G): its place stays the stretch's end; the window shows it only where no in-between picture
+        // came (display_clock::ownTurn).
+        const auto instantOf = [&](int64_t refresh) { return display.origin + static_cast<double>(refresh) * display.period; };
+        own.onGrid = m_haveRefresh && std::fabs(instantOf(m_lastRefresh) - m_end) < kEps;
+        return own;
     }
 
     bool fieldClockBroke(uint64_t beforeField, double beforeStart, uint64_t field, double start, double fieldMs)
