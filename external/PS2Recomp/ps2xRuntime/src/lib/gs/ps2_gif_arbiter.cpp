@@ -81,6 +81,8 @@ void GifArbiter::stopWorker()
 void GifArbiter::workerLoop()
 {
     GifArbiterPacket pkt;
+    std::vector<std::shared_ptr<SideBatch>> settled; // amendment v3.22: batches of ended units, answered outside the lock
+    bool settledCut = false;
     for (;;)
     {
         bool side = false;
@@ -108,12 +110,18 @@ void GifArbiter::workerLoop()
             }
             else
             {
-                // Issue 049 v3.7: nothing of the game's is waiting, so the pictures' packets are read.
+                // Issue 049 v3.7: nothing of the game's is waiting, so the pictures' packets are read (v3.22: the
+                // first announced unit's, once ended units before it are settled).
+                settledCut = settleSide(settled);
                 if (!m_sideCurrent)
                 {
-                    m_sideCurrent = std::move(m_side.front());
-                    m_side.pop_front();
-                    m_sideAt = 0;
+                    const auto next = nextSide();
+                    if (next != m_side.end())
+                    {
+                        m_sideCurrent = std::move(*next);
+                        m_side.erase(next);
+                        m_sideAt = 0;
+                    }
                 }
                 m_sideRunning = true;
                 side = true;
@@ -123,7 +131,10 @@ void GifArbiter::workerLoop()
         if (side)
         {
             ps2x::hold::Scope role(ps2x::hold::PictureGs);
-            runSide();
+            finishSettled(settled, settledCut);
+            settledCut = false;
+            if (m_sideCurrent)
+                runSide();
             continue;
         }
         if (pkt.call)
@@ -146,9 +157,131 @@ void GifArbiter::workerLoop()
     }
 }
 
-bool GifArbiter::sideReady() const
+bool GifArbiter::sideReady()
 {
-    return m_sideHold == 0 && (m_sideCurrent || (!m_side.empty() && m_side.front()->group <= m_sideAllowed));
+    // Amendment v3.22: an ended unit at the order's front is work too (it is settled before the next unit is read).
+    return m_sideHold == 0 &&
+           (m_sideCurrent || (!m_sideOrder.empty() && m_sideOrder.front().ended) || nextSide() != m_side.end());
+}
+
+std::deque<std::shared_ptr<GifArbiter::SideBatch>>::iterator GifArbiter::nextSide()
+{
+    if (m_sideOrder.empty())
+        return !m_side.empty() && m_side.front()->group <= m_sideAllowed ? m_side.begin() : m_side.end();
+    // Amendment v3.22: only the first announced unit's batches, in the order they came.
+    const SideUnit &first = m_sideOrder.front();
+    if (first.ended || first.group > m_sideAllowed)
+        return m_side.end();
+    for (auto it = m_side.begin(); it != m_side.end(); ++it)
+        if ((*it)->unit == first.unit)
+            return it;
+    return m_side.end();
+}
+
+bool GifArbiter::settleSide(std::vector<std::shared_ptr<SideBatch>> &dropped)
+{
+    bool cut = false;
+    while (!m_sideOrder.empty() && m_sideOrder.front().ended)
+    {
+        const uint64_t unit = m_sideOrder.front().unit;
+        m_sideOrder.pop_front();
+        for (auto it = m_side.begin(); it != m_side.end();)
+        {
+            if ((*it)->unit == unit)
+            {
+                dropped.push_back(std::move(*it));
+                it = m_side.erase(it);
+            }
+            else
+            {
+                ++it;
+            }
+        }
+        if (m_sideCurrent && m_sideCurrent->unit == unit)
+        {
+            dropped.push_back(std::move(m_sideCurrent));
+            m_sideCurrent.reset();
+            m_sideAt = 0;
+            cut = true;
+        }
+        if (m_sideReadUnit == unit)
+        {
+            m_sideReadUnit = 0;
+            cut = true;
+        }
+    }
+    if (cut)
+        m_sideUnitOpen = false; // the cut call answers for it
+    return cut;
+}
+
+void GifArbiter::finishSettled(std::vector<std::shared_ptr<SideBatch>> &dropped, bool cut)
+{
+    for (std::shared_ptr<SideBatch> &batch : dropped)
+    {
+        if (batch->then)
+        {
+            batch->then(true);
+            batch->then = nullptr;
+        }
+    }
+    dropped.clear();
+    if (cut)
+    {
+        SideCutFn cutFn;
+        {
+            std::lock_guard<std::mutex> lock(m_workerMutex);
+            cutFn = m_sideCutFn;
+        }
+        if (cutFn)
+            cutFn();
+    }
+}
+
+void GifArbiter::closeSideUnit(uint64_t unit)
+{
+    if (m_sideReadUnit == unit)
+        m_sideReadUnit = 0;
+    std::lock_guard<std::mutex> lock(m_workerMutex);
+    if (!m_sideOrder.empty() && m_sideOrder.front().unit == unit)
+        m_sideOrder.pop_front();
+}
+
+void GifArbiter::announceSide(uint64_t unit, uint64_t group)
+{
+    if (unit == 0u)
+        return;
+    std::lock_guard<std::mutex> lock(m_workerMutex);
+    if (group >= m_sideMinGroup)
+        m_sideOrder.push_back(SideUnit{unit, group, false});
+}
+
+void GifArbiter::endSide(uint64_t unit)
+{
+    bool wake = false, found = false;
+    {
+        std::lock_guard<std::mutex> lock(m_workerMutex);
+        for (SideUnit &u : m_sideOrder)
+        {
+            if (u.unit == unit)
+            {
+                u.ended = true;
+                found = true;
+                break;
+            }
+        }
+        wake = found && m_async && !m_workerBusy && !m_sideRunning && sideReady();
+    }
+    if (wake)
+        m_workCv.notify_one();
+    else if (found && !m_async)
+        drainSideInline();
+}
+
+void GifArbiter::setSideCutFn(SideCutFn fn)
+{
+    std::lock_guard<std::mutex> lock(m_workerMutex);
+    m_sideCutFn = std::move(fn);
 }
 
 // The batch in m_sideCurrent, from packet m_sideAt on: one packet at a time, until the main stream has work.
@@ -172,6 +305,8 @@ void GifArbiter::runSide()
         }
         if (batch.unit == m_sideRefusedUnit.load(std::memory_order_acquire))
         {
+            const uint64_t unit = batch.unit;
+            const bool last = static_cast<bool>(batch.then);
             if (batch.then)
             {
                 batch.then(true);
@@ -180,8 +315,12 @@ void GifArbiter::runSide()
             m_sideUnitOpen = false; // nothing of it was read: no unit is half done
             m_sideCurrent.reset();
             m_sideAt = 0;
+            if (last)
+                closeSideUnit(unit); // v3.22: its last batch, dropped: the next unit may be read
             return;
         }
+        if (m_sideAt == 0u)
+            m_sideReadUnit = batch.unit; // v3.22: its packets are read from here on
     }
     const auto from = std::chrono::steady_clock::now();
     uint64_t packets = 0, bytes = 0;
@@ -193,6 +332,8 @@ void GifArbiter::runSide()
             gaveWay = true; // the game first
             break;
         }
+        if (m_sideHoldWaiting.load(std::memory_order_acquire) != 0)
+            break; // v3.22: a drop from another thread waits (the game's GS thread opening a frame)
         const SideBatch::Packet &p = batch.packets[m_sideAt++];
         if (m_sideProcessFn)
         {
@@ -211,6 +352,8 @@ void GifArbiter::runSide()
     {
         m_sideUnitOpen = !batch.then;
         m_sideUnitGroup = batch.group;
+        const uint64_t unit = batch.unit;
+        const bool last = static_cast<bool>(batch.then);
         if (batch.then)
         {
             batch.then(false);
@@ -218,6 +361,8 @@ void GifArbiter::runSide()
         }
         m_sideCurrent.reset();
         m_sideAt = 0;
+        if (last && unit != 0u)
+            closeSideUnit(unit); // v3.22: the unit is read whole: the next one may be read
     }
     m_sidePackets.fetch_add(packets, std::memory_order_relaxed);
     m_sideBytes.fetch_add(bytes, std::memory_order_relaxed);
@@ -232,14 +377,26 @@ void GifArbiter::drainSideInline()
     std::lock_guard<std::recursive_mutex> turn(m_sideInline);
     for (;;)
     {
+        std::vector<std::shared_ptr<SideBatch>> dropped;
+        bool cut = false, have = false;
         {
             std::lock_guard<std::mutex> lock(m_workerMutex);
-            if (m_sideCurrent || m_side.empty() || m_side.front()->group > m_sideAllowed)
-                return;
-            m_sideCurrent = std::move(m_side.front());
-            m_side.pop_front();
-            m_sideAt = 0;
+            cut = settleSide(dropped); // v3.22: ended units before the next one
+            if (!m_sideCurrent)
+            {
+                const auto next = nextSide();
+                if (next != m_side.end())
+                {
+                    m_sideCurrent = std::move(*next);
+                    m_side.erase(next);
+                    m_sideAt = 0;
+                }
+            }
+            have = static_cast<bool>(m_sideCurrent);
         }
+        finishSettled(dropped, cut);
+        if (!have)
+            return;
         runSide(); // m_mainWaiting is never set without a worker: the whole batch
     }
 }
@@ -292,11 +449,17 @@ bool GifArbiter::dropSideBefore(uint64_t group)
         if (other)
         {
             ++m_sideHold;
+            m_sideHoldWaiting.fetch_add(1, std::memory_order_acq_rel); // v3.22: the reader stops after its packet
             m_idleCv.wait(lock, [this] { return !m_sideRunning; });
+            m_sideHoldWaiting.fetch_sub(1, std::memory_order_acq_rel);
             --m_sideHold;
         }
         if (group > m_sideMinGroup)
             m_sideMinGroup = group;
+        // Amendment v3.22: announced units of those groups are forgotten (their batches go below).
+        m_sideOrder.erase(std::remove_if(m_sideOrder.begin(), m_sideOrder.end(),
+                                         [group](const SideUnit &u) { return u.group < group; }),
+                          m_sideOrder.end());
         if (m_sideCurrent && m_sideCurrent->group < group)
         {
             dropped.push_back(std::move(m_sideCurrent));

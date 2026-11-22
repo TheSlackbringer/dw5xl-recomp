@@ -97,6 +97,17 @@ public:
     bool dropSideBefore(uint64_t group);
     // Batches of groups up to `group` may be processed from now on (same threads as dropSideBefore).
     void allowSide(uint64_t group);
+    // Issue 049, amendment v3.22 (M3, more than one pictures' device): a unit (one picture) announced here is read
+    // whole and in the order of the announcements: no batch of a later unit is read before an earlier one has
+    // ended, by its last batch or by endSide() (it ends without one: not started, given up, refused). A unit that
+    // was never announced is read as its batches come. Announced units of groups dropped are forgotten. Any thread;
+    // announcements in the order the pictures are handed over.
+    void announceSide(uint64_t unit, uint64_t group);
+    void endSide(uint64_t unit);
+    // Called on the GS side before the next unit's first packet when a unit whose packets were partly read ended
+    // without its last batch (a GIF tag of it may be unfinished on the GS). It must not call the arbiter.
+    using SideCutFn = std::function<void()>;
+    void setSideCutFn(SideCutFn fn);
     struct SideTotals
     {
         uint64_t packets = 0, bytes = 0;
@@ -145,6 +156,9 @@ private:
     size_t m_sideAt = 0;
     bool m_sideRunning = false;               // the GS worker is processing side packets
     int m_sideHold = 0;                       // dropSideBefore() on another thread waits for the worker to pause
+    // Amendment v3.22 (M4, a reader of its own thread): a drop from another thread is waiting; the reader stops
+    // between two packets for it, as it does for the main stream.
+    std::atomic<int> m_sideHoldWaiting{0};
     bool m_sideUnitOpen = false;              // the last batch processed was not its unit's last
     uint64_t m_sideUnitGroup = 0;
     uint64_t m_sideMinGroup = 0;              // batches of groups below are refused
@@ -152,7 +166,23 @@ private:
     std::atomic<bool> m_mainWaiting{false};   // the main stream has work for the GS worker (set under the lock)
     std::recursive_mutex m_sideInline;        // no GS worker: one thread at a time processes or drops side batches
     std::atomic<uint64_t> m_sidePackets{0}, m_sideBytes{0}, m_sideNs{0}, m_sideGaveWay{0};
-    bool sideReady() const;                   // under m_workerMutex
+    // Amendment v3.22: the announced units not yet ended, in order (under m_workerMutex); the unit whose packets the
+    // reading thread read last while it has not ended (that thread's alone).
+    struct SideUnit
+    {
+        uint64_t unit = 0, group = 0;
+        bool ended = false;
+    };
+    std::deque<SideUnit> m_sideOrder;
+    SideCutFn m_sideCutFn;
+    uint64_t m_sideReadUnit = 0;
+    bool sideReady();                         // under m_workerMutex
+    std::deque<std::shared_ptr<SideBatch>>::iterator nextSide(); // under m_workerMutex: the batch to read next
+    // Under m_workerMutex, on the reading thread: ended units at the front of the order are forgotten with their
+    // waiting batches (into `dropped`). True when one of them was partly read (the cut call is due).
+    bool settleSide(std::vector<std::shared_ptr<SideBatch>> &dropped);
+    void finishSettled(std::vector<std::shared_ptr<SideBatch>> &dropped, bool cut); // not under the lock
+    void closeSideUnit(uint64_t unit);        // the reading thread: the unit's last batch was read or dropped
     void runSide();
     void drainSideInline();
 

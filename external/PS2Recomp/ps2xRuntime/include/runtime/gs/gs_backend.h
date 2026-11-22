@@ -109,6 +109,10 @@ public:
     // graphics device, a lock for the queues, the finished pictures on the graphics card). Renderers that cannot
     // give it return nothing, and the game keeps the window that reads pictures back.
     virtual std::shared_ptr<GSVulkanPresenterLink> PresenterLink() { return nullptr; }
+    // Issue 049, amendment v3.22 (M4): this memory's picture reads go to the hand-over of `first`'s in-between
+    // pictures (PresenterLink), so a presenter takes the pictures of both memories from one place. `first` is a
+    // memory of the same renderer. False: not possible here (the pictures are then read back).
+    virtual bool SharePictureHandover(GSRasterBackend &first) { (void)first; return false; }
     virtual void SetResolutionScale(uint32_t scale) { (void)scale; }
     virtual uint32_t GetResolutionScale() const { return 1; }
     // Anti-aliasing samples per output pixel, independent of the output scale.

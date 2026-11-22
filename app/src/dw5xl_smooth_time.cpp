@@ -62,8 +62,114 @@ namespace dw5xl::smooth
         return std::clamp((nowMs - frameEndMs) / fieldMs, 0.0, 1.0);
     }
 
-    bool loopRoom(int onTheirWay)
+    bool loopRoom(int onTheirWay, int notHanded, bool number, int inTheMaking)
     {
-        return onTheirWay < kLoopOnTheirWay;
+        if (onTheirWay >= kLoopOnTheirWay)
+            return false;
+        return number ? notHanded == 0 : inTheMaking == 0;
+    }
+
+    std::shared_ptr<std::atomic<int>> InTheMaking::of(uint64_t frame)
+    {
+        if (!m_count || frame != m_frame)
+        {
+            m_frame = frame;
+            m_count = std::make_shared<std::atomic<int>>(0);
+        }
+        return m_count;
+    }
+
+    bool loopFits(double nowMs, double turnEndMs, double expectedMs, bool first)
+    {
+        if (!(expectedMs >= 0.0))
+            return false; // no time known: nothing is started (v3.23, M4)
+        return nowMs + (first ? 2.0 : 1.0) * expectedMs <= turnEndMs;
+    }
+
+    double loopExpected(double picturesMs, double deviceMs)
+    {
+        if (picturesMs > 0.0)
+            return picturesMs;
+        return deviceMs >= 0.0 ? deviceMs : kNoTime;
+    }
+
+    double GameDeviceTimes::atFrameEnd(uint64_t frame, uint64_t busyNs)
+    {
+        const bool follows = m_have && frame == m_frame + 1u && busyNs >= m_busyNs;
+        const double ms = follows ? static_cast<double>(busyNs - m_busyNs) / 1e6 : kNoTime;
+        m_have = true;
+        m_frame = frame;
+        m_busyNs = busyNs;
+        return ms;
+    }
+
+    Start loopStart(double nowMs, double turnEndMs, double picturesMs, bool deviceRead, double deviceMs, bool first)
+    {
+        if (!(picturesMs > 0.0) && !deviceRead)
+            return Start::Wait;
+        return loopFits(nowMs, turnEndMs, loopExpected(picturesMs, deviceMs), first) ? Start::Yes : Start::No;
+    }
+
+    void PictureTimes::add(uint64_t frame, double ms)
+    {
+        if (frame > m_frame)
+        {
+            // A newer frame: the newest becomes the one before (if it is), older ones are forgotten.
+            const bool next = frame == m_frame + 1u;
+            m_sum[1] = next ? m_sum[0] : 0.0;
+            m_count[1] = next ? m_count[0] : 0;
+            m_sum[0] = 0.0;
+            m_count[0] = 0;
+            m_frame = frame;
+        }
+        const uint64_t back = m_frame - frame;
+        if (back > 1u)
+            return; // older than the frame before: forgotten
+        m_sum[back] += ms;
+        ++m_count[back];
+    }
+
+    double PictureTimes::expected(uint64_t frame) const
+    {
+        double sum = 0.0;
+        int count = 0;
+        // The pictures of `frame` and of the frame before it, of what is kept (frames m_frame and m_frame - 1).
+        for (int i = 0; i < 2; ++i)
+        {
+            const uint64_t kept = m_frame - static_cast<uint64_t>(i);
+            if (m_frame >= static_cast<uint64_t>(i) && (kept == frame || kept + 1u == frame))
+            {
+                sum += m_sum[i];
+                count += m_count[i];
+            }
+        }
+        return count > 0 ? sum / count : 0.0;
+    }
+
+    uint64_t FramesWithout::newPair(uint64_t frame, uint64_t field, uint64_t olderField)
+    {
+        (void)field; // v3.24: the pair decides its older frame's own picture
+        const uint64_t tell = m_have && m_started == 0 && !m_told ? m_field : 0u;
+        m_have = true;
+        m_told = false;
+        m_frame = frame;
+        m_field = olderField;
+        m_started = 0;
+        return tell;
+    }
+
+    uint64_t FramesWithout::started()
+    {
+        if (m_told)
+            return 0u;
+        return m_started++ == 0 ? m_field : 0u;
+    }
+
+    uint64_t FramesWithout::noRoom()
+    {
+        if (!m_have || m_started > 0 || m_told)
+            return 0u;
+        m_told = true;
+        return m_field;
     }
 }

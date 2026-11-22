@@ -287,7 +287,11 @@ namespace ps2x::device
                     submitted.store(command->seq, std::memory_order_relaxed);
                     {
                         ExecutingScope scope(nullptr);
+                        // Issue 049, amendment v3.23 (M4): the device's work is timed here too (two clock readings a
+                        // unit of work, as the worker's), so Stats::workerBusyNs is the device's work in both modes.
+                        const auto busyStart = Clock::now();
                         execute(*command); // exceptions propagate like the old inline path
+                        statBusyNs.fetch_add(nsSince(busyStart), std::memory_order_relaxed);
                     }
                     completed.store(command->seq, std::memory_order_relaxed);
                     applied.store(command->seq, std::memory_order_relaxed);

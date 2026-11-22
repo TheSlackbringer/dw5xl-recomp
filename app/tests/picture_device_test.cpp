@@ -35,6 +35,33 @@
 //  13. a flush of the pictures' GS memory moves the device on to its next frame context only when that does not
 //      wait for the card (ps2x::gs::holdFrameContext); the game's memory moves on as before, whatever the card is
 //      doing; while another memory has work open neither moves on, and the card is not asked.
+// Amendment v3.22 (approved 2026-11-19), M3: two pictures' devices.
+//  15. two devices take the same frame's start; a picture on each is made from it byte for byte, and the GS side
+//      reads the pictures whole and in the order they were handed over, also when the later one's packets come
+//      first;
+//  16. the pictures' unit numbers rise in the order they are handed over, across both devices, and each is
+//      announced to the GS side before its first packet;
+//  17. a picture that ends without its last packet (not started, or cut off before its first packet) says so once,
+//      and the next one is not held up by it;
+//  18. the side stream with announced units: one unit at a time, in the order announced; a unit that ends part way
+//      through is followed by the cut call before the next unit's first packet; units of a dropped group do not
+//      hold up later ones; without announcements batches are read as they come;
+//  19. how many devices a PC gets (rewritten for amendment v3.23, M2: the second device is parked): two only where
+//      the setting asks for two; else one, however many processors;
+//  20. a picture goes to the device with the least work.
+// Amendment v3.22, M4: a picture GS memory and a reading thread for each device.
+//  21. a picture's result says which device made it (so its read is made on that device's picture memory);
+//  22. a side stream of its own thread (a reader with no main stream) reads a unit's packets while the device makes
+//      them; a drop from another thread (the game's GS thread, at a frame's opening) waits until the reader is between
+//      two packets, and after it nothing of the dropped group is read; a later group is not read before it is
+//      allowed (the page copy comes between the two).
+// Amendment v3.25 (approved 2026-11-22), M2: at UNLOCKED a frame's pictures are kept for two frames (setKeepFrames(2)).
+//  23. a picture still in its VIF1 work when the next frame's start is taken goes on and is drawn whole;
+//  24. a picture of frame f handed over after frame f+1's start is made from frame f's own copy, byte for byte;
+//  25. at frame f+2's start a picture of frame f is given up (its memory takes frame f+2's pages);
+//  26. frame f+1's opening does not drop frame f's pictures; a frame that was never opened (its memory never got its
+//      pages) is dropped at the next opening;
+//  27. the GS side names each packet's frame to its reader (currentSideGroup), so a frame's packets go to its memory.
 #include "ps2_runtime.h"
 #include "runtime/gs/gs_frame_context.h"
 #include "runtime/gs/gs_read_ring.h"
@@ -42,6 +69,7 @@
 #include "runtime/ps2_picture_device.h"
 #include "runtime/state_archive.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -711,6 +739,491 @@ void run()
         check(asked == 1, "13. it asked the card once for that too");
     }
 }
+// Amendment v3.22, M3: parts 15 to 20.
+void runTwoDevices()
+{
+    Game game;
+    PS2Memory &mem = game.rt.memory();
+    std::memset(mem.getVU1Code(), 0, PS2_VU1_CODE_SIZE);
+    std::memset(mem.getVU1Data(), 0, PS2_VU1_DATA_SIZE);
+    game.rt.vu1().reset();
+    game.rt.vu1().state().vi[1] = 16;
+    game.run(setUp().bytes());
+
+    Seen seen;
+    GifArbiter gsSide;
+    gsSide.setProcessPacketFn([](const uint8_t *, uint32_t) {});
+    gsSide.setWorkerEnabled(true);
+    gsSide.setSideProcessFn([&seen](GifPathId, const uint8_t *bytes, uint32_t size) {
+        {
+            std::lock_guard<std::mutex> lock(seen.mutex);
+            seen.gif.insert(seen.gif.end(), bytes, bytes + size);
+            ++seen.packets;
+        }
+        seen.changed.notify_all();
+    });
+    std::mutex unitsMutex;
+    std::vector<uint64_t> announced, ended, batchUnits;
+    ps2x::PictureDevice::Hooks hooks;
+    hooks.gif = [&](std::shared_ptr<GifArbiter::SideBatch> batch) {
+        {
+            std::lock_guard<std::mutex> lock(unitsMutex);
+            batchUnits.push_back(batch->unit);
+        }
+        return gsSide.submitSide(std::move(batch));
+    };
+    hooks.dropBefore = [&gsSide](uint64_t frame) { return gsSide.dropSideBefore(frame); };
+    hooks.allow = [&gsSide](uint64_t frame) { gsSide.allowSide(frame); };
+    hooks.announce = [&](uint64_t unit, uint64_t frame) {
+        {
+            std::lock_guard<std::mutex> lock(unitsMutex);
+            announced.push_back(unit);
+        }
+        gsSide.announceSide(unit, frame);
+    };
+    hooks.end = [&](uint64_t unit) {
+        {
+            std::lock_guard<std::mutex> lock(unitsMutex);
+            ended.push_back(unit);
+        }
+        gsSide.endSide(unit);
+    };
+    ps2x::PictureDevice first(game.rt.gs(), hooks), second(game.rt.gs(), hooks);
+    const auto open = [&](uint64_t frame) {
+        gsSide.submitCall([&first, frame] { first.open(frame, {}); });
+        gsSide.waitIdle();
+    };
+    const auto idle = [&] {
+        first.waitIdle();
+        second.waitIdle();
+        gsSide.waitIdle();
+    };
+
+    // 15
+    first.takeStart(1u, mem.m_vif1, game.rt.vu1());
+    second.takeStart(1u, mem.m_vif1, game.rt.vu1());
+    const std::vector<uint8_t> body = list().bytes();
+    game.gif.clear();
+    game.run(body);
+    const std::vector<uint8_t> reference = game.gif;
+    open(1u);
+    first.submit(picture(seen, 1u, body));
+    check(seen.waitDone(1u), "15. a picture on the first device was run");
+    second.submit(picture(seen, 1u, body));
+    check(seen.waitDone(2u), "15. a picture on the second device was run");
+    idle();
+    {
+        std::lock_guard<std::mutex> lock(seen.mutex);
+        std::vector<uint8_t> twice = reference;
+        twice.insert(twice.end(), reference.begin(), reference.end());
+        check(seen.done.size() == 2u && seen.done[0].drawn && seen.done[1].drawn && seen.gif == twice,
+              "15. both devices make the game's unit's packets byte for byte from the same start");
+    }
+    seen.take();
+    // The first picture's packets come late (VIF1 work before them), the second's at once: read in handed-over order.
+    Stream slow;
+    for (uint32_t i = 0; i < 1024u * 1024u; ++i) slow.code(0x00, 0, 0);
+    const Stream slowDirect = direct(0x1111000011110000ull);
+    slow.words.insert(slow.words.end(), slowDirect.words.begin(), slowDirect.words.end());
+    const std::vector<uint8_t> fast = direct(0x2222000022220000ull).bytes();
+    first.submit(picture(seen, 1u, slow.bytes()));
+    second.submit(picture(seen, 1u, fast));
+    check(seen.waitDone(2u), "15. a slow picture and a fast one were run");
+    idle();
+    {
+        std::lock_guard<std::mutex> lock(seen.mutex);
+        uint64_t one = 0, two = 0;
+        const bool sized = seen.gif.size() == 64u;
+        if (sized) {
+            std::memcpy(&one, seen.gif.data() + 16, 8);
+            std::memcpy(&two, seen.gif.data() + 48, 8);
+        }
+        check(sized && one == 0x1111000011110000ull && two == 0x2222000022220000ull,
+              "15. the GS side reads them in the order they were handed over, the slow one first");
+    }
+    seen.take();
+
+    // 16
+    {
+        std::lock_guard<std::mutex> lock(unitsMutex);
+        bool rising = announced.size() == 4u;
+        for (size_t i = 1; rising && i < announced.size(); ++i)
+            rising = announced[i] > announced[i - 1];
+        check(rising, "16. four pictures announced, their unit numbers rising in the order they were handed over");
+        bool known = !batchUnits.empty();
+        for (uint64_t unit : batchUnits)
+            known = known && std::find(announced.begin(), announced.end(), unit) != announced.end();
+        check(known, "16. every batch says an announced unit");
+        check(ended.empty(), "16. a picture drawn whole is not ended apart from its last batch");
+    }
+
+    // 17
+    {
+        ps2x::PictureDevice::Picture passed = picture(seen, 1u, body);
+        passed.notAfterMs = ps2x::display_clock::nowMs() - 5.0;
+        first.submit(std::move(passed));
+        second.submit(picture(seen, 1u, body));
+        check(seen.waitDone(2u), "17. a picture not started and one after it are answered");
+        idle();
+        {
+            std::lock_guard<std::mutex> lock(seen.mutex);
+            const size_t drawn = static_cast<size_t>(std::count_if(seen.done.begin(), seen.done.end(),
+                                                                 [](const auto &r) { return r.drawn; }));
+            check(drawn == 1u && seen.gif == reference, "17. the one after the picture not started is read whole");
+        }
+        {
+            std::lock_guard<std::mutex> lock(unitsMutex);
+            check(ended.size() == 1u && ended[0] == announced[4], "17. the picture not started said once that it ended");
+        }
+        seen.take();
+        // Cut off before its first packet (no place for its read): the next one is read whole.
+        std::atomic<uint32_t> asked{0};
+        gsSide.setSideStartFn([&asked] { return asked.fetch_add(1u) != 0u; });
+        first.submit(picture(seen, 1u, body));
+        second.submit(picture(seen, 1u, body));
+        check(seen.waitDone(2u), "17. a picture cut off at its start and one after it are answered");
+        idle();
+        {
+            std::lock_guard<std::mutex> lock(seen.mutex);
+            const size_t drawn = static_cast<size_t>(std::count_if(seen.done.begin(), seen.done.end(),
+                                                                 [](const auto &r) { return r.drawn; }));
+            check(drawn == 1u && seen.gif == reference, "17. the one after the picture cut off is read whole");
+        }
+        gsSide.setSideStartFn(nullptr);
+        seen.take();
+    }
+}
+
+// Amendment v3.22, M3, part 18: the side stream alone, with announced units. Without a GS worker, so each step's
+// reading is done when the call returns (the worker's way is part 15's).
+void runSideOrder()
+{
+    std::vector<std::string> events;
+    std::mutex mutex;
+    GifArbiter gs;
+    gs.setProcessPacketFn([](const uint8_t *, uint32_t) {});
+    gs.setSideProcessFn([&](GifPathId, const uint8_t *bytes, uint32_t size) {
+        std::lock_guard<std::mutex> lock(mutex);
+        events.push_back(std::string(reinterpret_cast<const char *>(bytes), size));
+    });
+    gs.setSideCutFn([&] {
+        std::lock_guard<std::mutex> lock(mutex);
+        events.push_back("cut");
+    });
+    const auto batch = [](uint64_t group, uint64_t unit, const std::string &text, bool last) {
+        auto b = std::make_shared<GifArbiter::SideBatch>();
+        b->group = group;
+        b->unit = unit;
+        b->bytes.assign(text.begin(), text.end());
+        b->packets.push_back({GifPathId::Path2, 0u, static_cast<uint32_t>(text.size())});
+        if (last)
+            b->then = [](bool) {};
+        return b;
+    };
+    const auto take = [&] {
+        std::lock_guard<std::mutex> lock(mutex);
+        std::vector<std::string> out;
+        out.swap(events);
+        return out;
+    };
+    gs.allowSide(1u);
+    gs.announceSide(101u, 1u);
+    gs.announceSide(102u, 1u);
+    gs.submitSide(batch(1u, 102u, "B", true));
+    gs.submitSide(batch(1u, 101u, "A1", false));
+    check(take() == std::vector<std::string>{"A1"}, "18. the first announced unit is read first; the second waits");
+    gs.endSide(101u);
+    check(take() == std::vector<std::string>{"cut", "B"},
+          "18. the first ends part way: the cut call, then the second unit is read");
+    gs.announceSide(103u, 2u);
+    gs.announceSide(104u, 3u);
+    gs.submitSide(batch(3u, 104u, "D", true));
+    gs.allowSide(3u);
+    check(take().empty(), "18. a later group's unit waits while an earlier one is announced");
+    gs.dropSideBefore(3u);
+    gs.allowSide(3u); // without a worker the reading is done at a submit or an allow
+    check(take() == std::vector<std::string>{"D"}, "18. the earlier group dropped: the later unit is read");
+    gs.submitSide(batch(3u, 0u, "E", false));
+    gs.submitSide(batch(3u, 0u, "F", true));
+    check(take() == std::vector<std::string>{"E", "F"}, "18. without announcements batches are read as they come");
+}
+
+// Amendment v3.22, M3, parts 19 and 20.
+void runDeviceCount()
+{
+    using ps2x::PictureDevice;
+    // Amendment v3.23 (M2, approved 2026-11-19): the second device and the readers are parked (they add repeats of a
+    // moment, fact 23, and hold the game up, fact 21). Until v3.23 this part said: two from ten logical processors.
+    check(PictureDevice::devicesFor(32u, "2") == 2u && PictureDevice::devicesFor(4u, "2") == 2u,
+          "19. a setting of 2 gives two devices, whatever the processor count");
+    check(PictureDevice::devicesFor(32u, nullptr) == 1u && PictureDevice::devicesFor(32u, "") == 1u &&
+              PictureDevice::devicesFor(10u, nullptr) == 1u,
+          "19. without the setting one device, however many processors");
+    check(PictureDevice::devicesFor(32u, "1") == 1u && PictureDevice::devicesFor(0u, nullptr) == 1u &&
+              PictureDevice::devicesFor(4u, "x") == 1u && PictureDevice::devicesFor(32u, "3") == 1u,
+          "19. one for a setting of 1, for any other setting, and where the count is not known");
+
+    Game game;
+    PictureDevice::Hooks hooks;
+    PictureDevice a(game.rt.gs(), hooks), b(game.rt.gs(), hooks);
+    std::vector<PictureDevice *> both{&a, &b};
+    check(PictureDevice::leastLoaded(both) == 0u, "20. with no work anywhere, the first device");
+    PictureDevice::Picture waiting;
+    waiting.frame = 99u; // its frame's start is not taken: it waits in the first device's queue
+    a.submit(std::move(waiting));
+    check(a.load() == 1 && PictureDevice::leastLoaded(both) == 1u, "20. a picture goes to the device with the least work");
+}
+
+// Amendment v3.22, M4, part 21: the result names its device.
+void runDeviceIndex()
+{
+    Game game;
+    PS2Memory &mem = game.rt.memory();
+    std::memset(mem.getVU1Code(), 0, PS2_VU1_CODE_SIZE);
+    std::memset(mem.getVU1Data(), 0, PS2_VU1_DATA_SIZE);
+    game.rt.vu1().reset();
+    game.rt.vu1().state().vi[1] = 16;
+    game.run(setUp().bytes());
+    Seen seen;
+    GifArbiter gsSide;
+    gsSide.setProcessPacketFn([](const uint8_t *, uint32_t) {});
+    gsSide.setWorkerEnabled(true);
+    gsSide.setSideProcessFn([](GifPathId, const uint8_t *, uint32_t) {});
+    ps2x::PictureDevice::Hooks hooks;
+    hooks.gif = [&gsSide](std::shared_ptr<GifArbiter::SideBatch> batch) { return gsSide.submitSide(std::move(batch)); };
+    hooks.allow = [&gsSide](uint64_t frame) { gsSide.allowSide(frame); };
+    ps2x::PictureDevice zero(game.rt.gs(), hooks, 0u), one(game.rt.gs(), hooks, 1u);
+    zero.takeStart(1u, mem.m_vif1, game.rt.vu1());
+    one.takeStart(1u, mem.m_vif1, game.rt.vu1());
+    gsSide.allowSide(1u);
+    const std::vector<uint8_t> body = list().bytes();
+    one.submit(picture(seen, 1u, body));
+    check(seen.waitDone(1u), "21. a picture of the second device is answered");
+    zero.submit(picture(seen, 1u, body));
+    check(seen.waitDone(2u), "21. a picture of the first device is answered");
+    zero.waitIdle();
+    one.waitIdle();
+    gsSide.waitIdle();
+    std::lock_guard<std::mutex> lock(seen.mutex);
+    check(seen.done.size() == 2u && seen.done[0].drawn && seen.done[0].device == 1u && seen.done[1].drawn &&
+              seen.done[1].device == 0u,
+          "21. each drawn picture's result names the device that made it");
+}
+
+// Amendment v3.22, M4, part 22: a reader of its own.
+void runOwnReader()
+{
+    std::mutex mutex;
+    std::condition_variable changed;
+    std::vector<uint64_t> read; // the groups of the packets read, in order
+    std::atomic<bool> slow{true};
+    GifArbiter reader;
+    reader.setProcessPacketFn([](const uint8_t *, uint32_t) {}); // no main stream; a worker needs the function
+    reader.setWorkerEnabled(true);
+    reader.setSideProcessFn([&](GifPathId, const uint8_t *bytes, uint32_t) {
+        if (slow.load())
+            std::this_thread::sleep_for(std::chrono::milliseconds(2)); // a reader in the middle of a heavy picture
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            read.push_back(bytes[0]);
+        }
+        changed.notify_all();
+    });
+    std::atomic<int> droppedLast{0};
+    const auto batch = [&](uint64_t group, uint64_t unit, size_t packets, bool last) {
+        auto b = std::make_shared<GifArbiter::SideBatch>();
+        b->group = group;
+        b->unit = unit;
+        for (size_t i = 0; i < packets; ++i) {
+            b->packets.push_back({GifPathId::Path2, static_cast<uint32_t>(b->bytes.size()), 1u});
+            b->bytes.push_back(static_cast<uint8_t>(group));
+        }
+        if (last)
+            b->then = [&droppedLast](bool dropped) { droppedLast.fetch_add(dropped ? 1 : 0); };
+        return b;
+    };
+    reader.allowSide(1u);
+    reader.announceSide(201u, 1u);
+    reader.submitSide(batch(1u, 201u, 200u, true));
+    {
+        std::unique_lock<std::mutex> lock(mutex);
+        check(changed.wait_for(lock, std::chrono::seconds(10), [&] { return read.size() >= 3u; }),
+              "22. a reader of its own reads a unit's packets as they come, with nothing else to do");
+    }
+    // The game's GS thread opens the next frame: the drop waits for the reader between two packets.
+    std::thread gsThread([&] { reader.dropSideBefore(2u); });
+    gsThread.join();
+    size_t afterDrop = 0;
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        afterDrop = read.size();
+    }
+    reader.announceSide(202u, 2u);
+    reader.submitSide(batch(2u, 202u, 3u, true));      // the next frame's picture, made before the page copy ends
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        check(read.size() == afterDrop && afterDrop < 200u && droppedLast.load() == 1,
+              "22. after the drop nothing more of the dropped group is read, and its last batch is answered dropped");
+        check(read.size() == afterDrop, "22. the next group is not read before it is allowed (the page copy's time)");
+    }
+    slow.store(false);
+    reader.allowSide(2u);
+    {
+        std::unique_lock<std::mutex> lock(mutex);
+        check(changed.wait_for(lock, std::chrono::seconds(10), [&] { return read.size() >= afterDrop + 3u; }) &&
+                  read.back() == 2u,
+              "22. once allowed, the next group's picture is read");
+    }
+}
+// Amendment v3.25 (approved 2026-11-22), M2: at UNLOCKED a frame's pictures are kept for two frames (setKeepFrames(2)):
+// parts 23 to 27.
+void runKeepTwo()
+{
+    Game game;
+    PS2Memory &mem = game.rt.memory();
+    std::memset(mem.getVU1Code(), 0, PS2_VU1_CODE_SIZE);
+    std::memset(mem.getVU1Data(), 0, PS2_VU1_DATA_SIZE);
+    game.rt.vu1().reset();
+    game.rt.vu1().state().vi[1] = 16;
+    game.run(setUp().bytes());
+    game.run(setUp().bytes());
+
+    Seen seen;
+    std::vector<uint64_t> groups; // the frame the GS side names for each packet read (part 27)
+    GifArbiter gsSide;
+    gsSide.setProcessPacketFn([](const uint8_t *, uint32_t) {});
+    gsSide.setWorkerEnabled(true);
+    gsSide.setSideProcessFn([&seen, &groups, &gsSide](GifPathId, const uint8_t *bytes, uint32_t size) {
+        {
+            std::lock_guard<std::mutex> lock(seen.mutex);
+            seen.gif.insert(seen.gif.end(), bytes, bytes + size);
+            ++seen.packets;
+            groups.push_back(gsSide.currentSideGroup());
+        }
+        seen.changed.notify_all();
+    });
+    ps2x::PictureDevice::Hooks hooks;
+    hooks.gif = [&gsSide](std::shared_ptr<GifArbiter::SideBatch> batch) { return gsSide.submitSide(std::move(batch)); };
+    hooks.dropBefore = [&gsSide, &seen](uint64_t frame) {
+        const bool cut = gsSide.dropSideBefore(frame);
+        std::lock_guard<std::mutex> lock(seen.mutex);
+        seen.cuts += cut ? 1u : 0u;
+        return cut;
+    };
+    hooks.allow = [&gsSide](uint64_t frame) { gsSide.allowSide(frame); };
+    ps2x::PictureDevice device(game.rt.gs(), hooks);
+    device.setKeepFrames(2u);
+    const auto open = [&](uint64_t frame) {
+        gsSide.submitCall([&device, frame] { device.open(frame, {}); });
+        gsSide.waitIdle();
+    };
+
+    // Two frames from two different states: the game's own list changes VU1 memory, so frame 8 kicks other bytes.
+    const std::vector<uint8_t> body = list().bytes();
+    device.takeStart(7u, mem.m_vif1, game.rt.vu1());
+    game.gif.clear();
+    game.run(body);
+    const std::vector<uint8_t> ref7 = game.gif;
+    open(7u);
+    device.takeStart(8u, mem.m_vif1, game.rt.vu1());
+    game.gif.clear();
+    game.run(body);
+    const std::vector<uint8_t> ref8 = game.gif;
+    check(ref7 != ref8, "(v3.25: frames 7 and 8 kick different bytes)");
+
+    // 24
+    device.submit(picture(seen, 7u, body));
+    check(seen.waitDone(1u), "24. a picture of frame 7 handed over after frame 8's start was taken is run");
+    {
+        std::lock_guard<std::mutex> lock(seen.mutex);
+        check(!seen.done.empty() && seen.done[0].drawn && seen.gif == ref7,
+              "24. it is drawn from frame 7's own copy, byte for byte the game's packets from frame 7's state");
+    }
+    seen.take();
+    open(8u);
+    device.submit(picture(seen, 8u, body));
+    check(seen.waitDone(1u) && seen.take() == ref8, "24. a picture of frame 8 is drawn from frame 8's copy");
+
+    // 26
+    device.submit(picture(seen, 7u, body));
+    check(seen.waitDone(1u), "26. a picture of frame 7 handed over after frame 8's opening is run");
+    {
+        std::lock_guard<std::mutex> lock(seen.mutex);
+        check(!seen.done.empty() && seen.done[0].drawn && seen.gif == ref7 && seen.cuts == 0u,
+              "26. frame 8's opening did not drop frame 7: it is read and drawn whole");
+    }
+    seen.take();
+
+    // 27
+    {
+        std::lock_guard<std::mutex> lock(seen.mutex);
+        groups.clear();
+    }
+    device.submit(picture(seen, 7u, body));
+    check(seen.waitDone(1u), "27. (a picture of frame 7)");
+    seen.take();
+    device.submit(picture(seen, 8u, body));
+    check(seen.waitDone(1u), "27. (a picture of frame 8)");
+    seen.take();
+    {
+        std::lock_guard<std::mutex> lock(seen.mutex);
+        const bool split = groups.size() == 4u && groups[0] == 7u && groups[1] == 7u && groups[2] == 8u && groups[3] == 8u;
+        check(split, "27. the GS side names each packet's frame (7, 7, 8, 8), so a frame's packets go to its memory");
+    }
+
+    // 23
+    {
+        const uint32_t many = static_cast<uint32_t>(ps2x::PictureDevice::kBatchPackets) + 8u;
+        Stream longWork;
+        for (uint32_t i = 0; i < many; ++i) {
+            const Stream one = direct(0xDDDD0000ull + i);
+            longWork.words.insert(longWork.words.end(), one.words.begin(), one.words.end());
+        }
+        for (uint32_t i = 0; i < 4u * 1024u * 1024u; ++i) longWork.code(0x00, 0, 0);
+        device.takeStart(9u, mem.m_vif1, game.rt.vu1());
+        open(9u);
+        device.submit(picture(seen, 9u, longWork.bytes()));
+        check(seen.waitPackets(static_cast<uint32_t>(ps2x::PictureDevice::kBatchPackets)),
+              "23. a picture of frame 9: its first batch is read while its VIF1 work goes on");
+        device.takeStart(10u, mem.m_vif1, game.rt.vu1());
+        check(seen.waitDone(1u), "23. the picture is answered");
+        {
+            std::lock_guard<std::mutex> lock(seen.mutex);
+            check(!seen.done.empty() && seen.done[0].drawn && seen.packets == many,
+                  "23. frame 10's start did not give it up: drawn whole, every packet read");
+        }
+        seen.take();
+        open(10u);
+    }
+
+    // 25
+    device.takeStart(11u, mem.m_vif1, game.rt.vu1());
+    open(11u);
+    device.submit(picture(seen, 9u, body));
+    check(seen.waitDone(1u), "25. a picture of frame 9 handed over after frame 11's start is answered");
+    {
+        std::lock_guard<std::mutex> lock(seen.mutex);
+        check(!seen.done.empty() && !seen.done[0].drawn && seen.gif.empty(),
+              "25. it is given up at frame 11 (its memory takes frame 11's pages): not drawn, nothing read");
+    }
+    seen.take();
+
+    // 26, a frame whose opening never came: its memory never got its pages
+    device.takeStart(12u, mem.m_vif1, game.rt.vu1());
+    device.submit(picture(seen, 12u, body));
+    device.waitIdle();
+    device.takeStart(13u, mem.m_vif1, game.rt.vu1());
+    open(13u);
+    check(seen.waitDone(1u), "26. a picture of frame 12, which was never opened, is answered at frame 13's opening");
+    {
+        std::lock_guard<std::mutex> lock(seen.mutex);
+        check(!seen.done.empty() && !seen.done[0].drawn && seen.gif.empty(),
+              "26. it is dropped there: a frame's pictures are read only after its own opening (its page copy)");
+    }
+    seen.take();
+    device.waitIdle();
+}
 } // namespace
 
 int main()
@@ -723,6 +1236,12 @@ int main()
     try
     {
         run();
+        runTwoDevices();
+        runSideOrder();
+        runDeviceCount();
+        runDeviceIndex();
+        runOwnReader();
+        runKeepTwo();
     }
     catch (const std::exception &error)
     {

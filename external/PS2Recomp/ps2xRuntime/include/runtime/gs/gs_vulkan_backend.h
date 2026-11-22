@@ -41,6 +41,7 @@ public:
     // the hand-over where the game's fields arrive on the graphics card once the presenter switches it on. The type
     // is in a header of the runtime's own (src/lib/gs/gs_vulkan_handover.h). The same link for every caller.
     std::shared_ptr<GSVulkanPresenterLink> PresenterLink() override;
+    bool SharePictureHandover(GSRasterBackend &first) override; // DW5XL (issue 049, amendment v3.22 M4)
     bool CopyPagesFrom(GSRasterBackend &source, const std::bitset<512> &pages) override;
     bool SubmitPictureRead(const GSPresentationRequest &) override;
     bool CollectPictureReads(std::vector<GSPictureRead> &) override;

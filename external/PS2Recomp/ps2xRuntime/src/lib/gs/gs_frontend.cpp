@@ -971,6 +971,12 @@ std::shared_ptr<GSVulkanPresenterLink> GS::presenterLink()
     return m_backend ? m_backend->PresenterLink() : nullptr;
 }
 
+bool GS::sharePictureHandoverWith(GS &first)
+{
+    std::scoped_lock lock(m_backendLifetimeMutex, first.m_backendLifetimeMutex);
+    return m_backend && first.m_backend && m_backend->SharePictureHandover(*first.m_backend);
+}
+
 bool GS::collectPictureReads(std::vector<GSPictureRead> &out)
 {
     std::lock_guard<std::mutex> backendLock(m_backendLifetimeMutex);

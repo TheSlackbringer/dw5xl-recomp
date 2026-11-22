@@ -157,6 +157,21 @@ namespace ps2x::display_clock
     // deadlines, 17 % of the in-between pictures were shown one refresh late.
     constexpr double kAimBeforeDeadline = 0.8;
 
+    // What the window's turns need from their start to their present, the longest of the last 32 (the window aims a
+    // picture so its turn can be done by then). Issue 049 (fixed 2026-11-18 night, work log 22:53, cause 2): a turn
+    // while the game is paused (the MENU, PC SETTINGS: their pages being built, 310 ms once) is no turn of the
+    // running game and is not kept; it held the pictures after the MENU back by 300 ms each.
+    class TurnTimes
+    {
+    public:
+        void note(double ms, bool paused);
+        double longest() const;
+
+    private:
+        double m_ms[32] = {};
+        size_t m_at = 0;
+    };
+
     // A timed picture: made for one instant on screen. The code that makes it announces it under the tag of its
     // picture read, before the read is started; the window takes it when the read arrives.
     struct Timed
@@ -268,9 +283,13 @@ namespace ps2x::display_clock
     // could not take: void, another size, read back instead of handed over). The loop is woken at each end
     // (setLoopWake). One not heard of for kLoopLostMs is counted lost (`lost`), so a way out that was missed cannot
     // hold the loop up for ever; the log says how many.
+    // A picture the window has handed to the screen (presented) is still on its way until its report; loopHanded()
+    // marks it, and `notHanded` counts the others (a number of FRAME RATE starts the next picture only when there are
+    // none: v3.20's text, fixed 2026-11-18 evening). The loop is woken then too.
     constexpr double kLoopLostMs = 250.0;
     void loopEnded(uint64_t tag);
-    int loopOnTheirWay(double nowMs, uint64_t *lost = nullptr);
+    void loopHanded(uint64_t tag);
+    int loopOnTheirWay(double nowMs, uint64_t *lost = nullptr, int *notHanded = nullptr);
     void loopForget();
     void setLoopWake(std::function<void()> wake);
 

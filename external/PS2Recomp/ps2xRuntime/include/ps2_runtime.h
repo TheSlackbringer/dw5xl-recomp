@@ -562,11 +562,32 @@ public:
         GS *picture = m_pictureGsPtr.load(std::memory_order_acquire);
         return picture ? *picture : m_gs;
     }
+    // Amendment v3.22 (M4): the picture GS of pictures' device `index` (each device has one; the second hands its
+    // pictures to the first's hand-over, so the window takes them from one place). The first where there is no other.
+    inline GS &pictureGs(size_t index)
+    {
+        if (index == 1u)
+            if (GS *second = m_pictureGs2Ptr.load(std::memory_order_acquire))
+                return *second;
+        return pictureGs();
+    }
+    // Whether device `index` may be given pictures: the first always; the second once its picture GS exists.
+    inline bool pictureDeviceReady(size_t index) const
+    {
+        return index == 0u || m_pictureGs2Ptr.load(std::memory_order_acquire) != nullptr;
+    }
     bool syncPictureGs(bool everything, uint32_t *pages = nullptr, uint32_t *differ = nullptr);
     // Issue 049 (amendment v3.7, changes 2 and 3): the pictures' own VIF1/VU1 device, on a thread of its own
     // (runtime/ps2_picture_device.h). Made on first use, before the game runs; the GS thread reads its packets into
     // the picture GS between the game's own (GifArbiter's side stream).
+    // Amendment v3.22 (M3): one or two of them (PictureDevice::devicesFor), all made together; pictureDevice() is the
+    // first. Pictures are read whole on the GS side, in the order they were handed to any of them.
     ps2x::PictureDevice &pictureDevice();
+    size_t pictureDeviceCount();
+    ps2x::PictureDevice &pictureDevice(size_t index);
+    // Amendment v3.22 (M4): each device's packets are read on a thread of their own (a side stream with no main
+    // stream), into that device's picture GS; the game's GS thread reads only the game's. Their reading together.
+    GifArbiter::SideTotals pictureSideTotals();
     // Called after every picture read is started, on either GS (issue 049 v3.5; see GS::setPictureReadSubmitted).
     void setPictureReadSubmitted(std::function<void()> submitted);
     inline void setResolutionScale(uint32_t scale) { m_gs.setResolutionScale(scale); }
@@ -645,7 +666,13 @@ private:
     std::vector<uint8_t> m_pictureVram;         // issue 049 (fact-finding): see pictureGs()
     std::unique_ptr<GS> m_pictureGs;            // after m_gs: it goes first
     std::atomic<GS *> m_pictureGsPtr{nullptr};
-    std::unique_ptr<ps2x::PictureDevice> m_pictureDevice; // after the two GS: it goes first
+    std::vector<uint8_t> m_pictureVram2;        // amendment v3.22 (M4): the second device's picture GS
+    std::unique_ptr<GS> m_pictureGs2;
+    std::atomic<GS *> m_pictureGs2Ptr{nullptr};
+    bool m_pictureGs2Tried = false;             // syncPictureGs (GS side) tried to make it
+    std::unique_ptr<GifArbiter> m_pictureReaders[2]; // v3.22 (M4): after the picture GS: they go first
+    std::vector<std::unique_ptr<ps2x::PictureDevice>> m_pictureDevices; // after the readers: they go first (v3.22)
+    std::mutex m_pictureDevicesMutex;
     std::function<void()> m_pictureReadSubmitted;
     std::mutex m_pictureReadSubmittedMutex;
     std::unique_ptr<PS2IopHostAdapter> m_iopHost;

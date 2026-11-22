@@ -791,6 +791,21 @@ std::shared_ptr<GSVulkanPresenterLink> GSVulkanBackend::PresenterLink()
     return p.link;
 }
 
+// DW5XL (issue 049, amendment v3.22 M4): the picture reads of this memory go to `first`'s hand-over of in-between
+// pictures. The hand-over's renderer side wants the device lock, which every memory of the device shares.
+bool GSVulkanBackend::SharePictureHandover(GSRasterBackend &first)
+{
+    auto *other = dynamic_cast<GSVulkanBackend *>(&first);
+    if (!other || other == this || other->m_impl->shared != m_impl->shared)
+        return false;
+    const std::shared_ptr<GSVulkanPresenterLink> link = other->PresenterLink(); // made there if needed
+    if (!link || !link->pictures)
+        return false;
+    auto lock = m_impl->access();
+    m_impl->pictureScanout.handover = link->pictures;
+    return true;
+}
+
 // DW5XL (issue 049, fact-finding 2026-11-11): a second GS memory on this renderer's device.
 std::unique_ptr<GSRasterBackend> GSVulkanBackend::MakeSecondMemory()
 {

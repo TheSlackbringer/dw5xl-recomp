@@ -305,9 +305,14 @@ namespace ps2x::display_clock
         std::map<uint64_t, OwnPlace> g_ownPlaces; // amendment v3.15: field -> the instant its own picture is to be on screen
         double g_latestMs = 0.0;
         std::vector<Outcome> g_outcomes;
-        // Amendment v3.20: the loop's pictures on their way (tag -> when it was announced), those counted lost, and
-        // who is woken when one ends.
-        std::map<uint64_t, double> g_loopWay;
+        // Amendment v3.20: the loop's pictures on their way (tag -> when it was announced, and whether the window has
+        // handed it to the screen), those counted lost, and who is woken when one ends or is handed.
+        struct LoopWay
+        {
+            double queuedMs = 0.0;
+            bool handed = false;
+        };
+        std::map<uint64_t, LoopWay> g_loopWay;
         uint64_t g_loopLost = 0;
         std::function<void()> g_loopWake;
         // Ends a loop picture (g_mutex held); true when it was on its way.
@@ -322,6 +327,21 @@ namespace ps2x::display_clock
             if (wake)
                 wake();
         }
+    }
+
+    void TurnTimes::note(double ms, bool paused)
+    {
+        if (paused)
+            return;
+        m_ms[m_at++ % 32u] = ms;
+    }
+
+    double TurnTimes::longest() const
+    {
+        double most = 0.0;
+        for (double ms : m_ms)
+            most = std::max(most, ms);
+        return most;
     }
 
     double toMs(std::chrono::steady_clock::time_point time)
@@ -380,7 +400,7 @@ namespace ps2x::display_clock
         entry = timed;
         entry.tag = tag;
         if (timed.loop)
-            g_loopWay[tag] = timed.queuedMs;
+            g_loopWay[tag] = LoopWay{timed.queuedMs, false};
         if (timed.atMs > g_latestMs)
             g_latestMs = timed.atMs;
     }
@@ -396,23 +416,43 @@ namespace ps2x::display_clock
             wakeLoop();
     }
 
-    int loopOnTheirWay(double nowMs, uint64_t *lost)
+    void loopHanded(uint64_t tag)
+    {
+        bool marked = false;
+        {
+            std::lock_guard<std::mutex> lock(g_mutex);
+            const auto at = g_loopWay.find(tag);
+            if (at != g_loopWay.end() && !at->second.handed)
+            {
+                at->second.handed = true;
+                marked = true;
+            }
+        }
+        if (marked)
+            wakeLoop();
+    }
+
+    int loopOnTheirWay(double nowMs, uint64_t *lost, int *notHanded)
     {
         std::lock_guard<std::mutex> lock(g_mutex);
+        int waiting = 0;
         for (auto at = g_loopWay.begin(); at != g_loopWay.end();)
         {
-            if (nowMs - at->second > kLoopLostMs)
+            if (nowMs - at->second.queuedMs > kLoopLostMs)
             {
                 ++g_loopLost;
                 at = g_loopWay.erase(at);
             }
             else
             {
+                waiting += at->second.handed ? 0 : 1;
                 ++at;
             }
         }
         if (lost)
             *lost = g_loopLost;
+        if (notHanded)
+            *notHanded = waiting;
         return static_cast<int>(g_loopWay.size());
     }
 

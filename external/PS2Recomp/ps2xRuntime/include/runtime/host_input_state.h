@@ -131,9 +131,12 @@ namespace ps2x::host
         // raylib also keeps the mouse buttons and the wheel of the poll before; no question of Devices reads them,
         // so they are not kept here.
         // The pads are not touched here: raylib copies a pad's buttons only when the pad is there (see pad()).
-        void beginPoll()
+        // Issue 049 (fixed 2026-11-18 night): `keepPresses` — no turn has read the keys since the last poll (the window
+        // polls in turns that end before the keys are read: the MENU's Esc, F2, F8), so this poll keeps "before" as it
+        // was and a key pressed in such a turn is still "pressed" when a turn reads it. False is raylib's poll.
+        void beginPoll(bool keepPresses = false)
         {
-            for (int i = 0; i < input_numbers::kMaxKeys; ++i)
+            for (int i = 0; i < input_numbers::kMaxKeys && !keepPresses; ++i)
             {
                 m_keyBefore[i] = m_keyNow[i];
                 m_keyRepeat[i] = 0;
@@ -201,7 +204,8 @@ namespace ps2x::host
         // (desktop.c:1176-1249.) A pad that is not there keeps its buttons and axes as they were: raylib neither
         // copies nor clears them, the questions just answer "no" (see padButtonDown, padAxis). An index outside
         // 0..3 is left out.
-        void pad(int index, bool present, const RawPad *state)
+        // `keepPresses`: as for beginPoll (fixed 2026-11-18 night): the buttons' "before" is kept.
+        void pad(int index, bool present, const RawPad *state, bool keepPresses = false)
         {
             using namespace input_numbers;
             if (index < 0 || index >= kMaxPads)
@@ -210,7 +214,7 @@ namespace ps2x::host
             m_padReady[index] = ready;
             if (!ready)
                 return;
-            for (int k = 0; k < kMaxPadButtons; ++k)
+            for (int k = 0; k < kMaxPadButtons && !keepPresses; ++k)
                 m_padButtonBefore[index][k] = m_padButtonNow[index][k];
             for (int k = 0; k < kGlfwPadButtonCount; ++k)
                 m_padButtonNow[index][kPadButtonOfGlfw[k]] = state->buttons[k] == kPress ? 1 : 0;

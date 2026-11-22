@@ -165,8 +165,10 @@ namespace ps2x::gs
                                                 const GameWindowOptions &options, std::string &why);
         virtual ~GameWindow() = default;
 
-        // The system's events since the last call; the keys, the mouse and the pads as they are now.
-        virtual void poll() = 0;
+        // The system's events since the last call; the keys, the mouse and the pads as they are now. `keepPresses`
+        // (issue 049, fixed 2026-11-18 night): no turn has read the keys since the last poll, so the keys and pad
+        // buttons pressed since then stay "pressed" (host::InputState::beginPoll).
+        virtual void poll(bool keepPresses = false) = 0;
         virtual bool closeAsked() const = 0;
         virtual host::Devices &devices() = 0;
         // What the pages and overlays ask of the window (runtime/host_window.h): the overlays' frame, pictures for

@@ -369,12 +369,12 @@ namespace
         }
 
         // --- GameWindow
-        void poll() override
+        void poll(bool keepPresses) override
         {
             // raylib's PollInputEvents, step for step and in its order (runtime/host_input_state.h): the turn's
             // start, the pads in the first four joystick places (one GLFW has no pad layout for reads as a pad with
             // nothing pressed), then the system's events.
-            m_input.beginPoll();
+            m_input.beginPoll(keepPresses);
             for (int index = 0; index < ps2x::host::input_numbers::kMaxPads; ++index)
             {
                 const bool present = glfwJoystickPresent(index) == GLFW_TRUE;
@@ -386,7 +386,7 @@ namespace
                     std::memcpy(raw.buttons, state.buttons, sizeof(raw.buttons));
                     std::memcpy(raw.axes, state.axes, sizeof(raw.axes));
                 }
-                m_input.pad(index, present, present ? &raw : nullptr);
+                m_input.pad(index, present, present ? &raw : nullptr, keepPresses);
             }
             glfwPollEvents();
         }

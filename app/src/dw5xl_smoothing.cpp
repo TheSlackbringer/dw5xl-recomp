@@ -58,6 +58,9 @@
 //   PS2X_SMOOTH_TIMELINE=1 also logs "[smooth:level] frame= level= of= why= cost= head=": the pictures a frame gets from that frame on
 //   (0: off).
 //   PS2X_HOLD_TRACE=1: "[smooth:hold]", one line per game frame: what the game's send waited for.
+//   PS2X_SMOOTH_PROFILE=1 (amendment v3.22 M2): "[smooth:device2:parts]" (every 250 frames, after "[smooth:device2]")
+//   splits a drawn picture's VIF1 and VU1 work into the start copy, VU1, the GIF packets and the VIF1 unit's own; the
+//   line's first part (the work on pictures given up) is there without the switch.
 //   PS2X_SMOOTH_DEVICE2_CHECK=1 (criterion 6d, with unchanged copies, PS2X_SMOOTH_FIXED_T=1): the PATH1/PATH2 bytes
 //   the game's device makes from a frame's list (between two marks in device order around the game's own send) and
 //   those the pictures' device makes from the copy's list part are hashed: "[smooth:device] frame= field= bytes=
@@ -236,7 +239,17 @@ bool g_hashLists = false;
 // The pictures run on a VIF1/VU1 device of their own. PS2X_SMOOTH_DEVICE2_CHECK=1: criterion 6d (see the top of the
 // file).
 bool g_device2Check = false;
-struct DeviceFrame { GSPresentationRequest captured{}; };   // what a frame's pictures share on the pictures' device
+// What a frame's pictures share on the pictures' device.
+struct DeviceFrame {
+    GSPresentationRequest captured{};
+    // Amendment v3.23 (M4): the time the game's own device needed for a frame's VIF1/VU1 work, read when that device
+    // passes this frame's end in its own order (the work since the frame end before: the frame before's list). The
+    // loop reads `gameMs` once `gameRead` is set; dw5xl::smooth::kNoTime: none known (the first frame after a break).
+    double gameMs = dw5xl::smooth::kNoTime;
+    std::atomic<bool> gameRead{false};
+};
+// The game's device's sum of work at the frame end before (touched in the game's device order only).
+dw5xl::smooth::GameDeviceTimes g_gameDevice;
 ps2x::GifStreamHash g_tapHash;                      // the game's device's PATH1/PATH2 packets of one list (device order)
 bool g_tapOn = false;
 struct DeviceCheck { uint64_t frame = 0, field = 0, game = 0, gameBytes = 0, picture = 0, pictureBytes = 0; bool haveGame = false, havePicture = false; };
@@ -351,12 +364,14 @@ bool active() { return g_on.load(std::memory_order_relaxed); }   // v3.18: the p
 // ---- Amendment v3.20 (approved 2026-11-18): the in-between pictures drawn in a loop, as games draw them ----
 // A frame's end plans no pictures. It opens the frame's turn on the pictures' device and hands the loop the pair of
 // frames (LoopPair), unchanged until the next frame's end. The loop (loopMain, a thread of its own) draws one picture
-// at a time while there is room (fewer than two on their way, display_clock::loopOnTheirWay), each for the moment it
+// at a time while there is room (fewer than two on their way, display_clock::loopOnTheirWay; at a number of FRAME RATE
+// also none waiting to be handed to the screen, dw5xl::smooth::loopRoom), each for the moment it
 // is started (dw5xl::smooth::loopT: the time since the newer frame was finished, as a share of a game frame), and the
 // window shows each when it is read, a number of FRAME RATE as a frame limiter (display_clock::loopDue).
 struct LoopPair {
     uint64_t frame = 0;                             // the newer frame's number
     uint64_t frameField = 0;                        // the field its list is sent in
+    uint64_t beforeField = 0;                       // the older frame's (v3.24: the own picture this pair decides)
     double endMs = 0.0;                             // when the game finished it: the moment's origin
     double instantMs = 0.0, beforeInstantMs = 0.0;  // the two frames' instants (t = 1 and t = 0)
     double listMs = 0.0, fieldMs = 20.0;
@@ -376,6 +391,10 @@ struct Loop {
 };
 // Never destroyed: the loop's thread may still wait on it while the program ends (a test run ends with _Exit).
 Loop &g_loop = *new Loop;
+// Amendment v3.21 (approved 2026-11-18): the pictures' times, from the loop's start of each to its done on the GS side
+// (written there, read by the loop).
+std::mutex &g_timesMutex = *new std::mutex;
+dw5xl::smooth::PictureTimes &g_times = *new dw5xl::smooth::PictureTimes;
 void setLoopPair(std::shared_ptr<const LoopPair> pair);
 void startLoop(PS2Runtime *runtime);
 
@@ -597,7 +616,10 @@ uint64_t listHash(const uint8_t *ram, uint32_t list, bool tte)
 // the game sends the frame's list.
 // Amendment v3.20: one picture of the loop at t between the pair's frames, built from the pair's copies (on the loop's
 // thread) and handed to the pictures' device. Its end (shown, left out, given up) is heard of by display_clock.
-void submitLoopPicture(PS2Runtime *runtime, const LoopPair &pair, float t, std::vector<uint8_t> &&body, uint32_t index)
+// Amendment v3.23 (M3): `making` counts the pair's pictures in the making; a picture's end (drawn: every packet of it in
+// the GS; or given up) takes it out and wakes the loop, which then starts the next one.
+void submitLoopPicture(PS2Runtime *runtime, const LoopPair &pair, float t, std::vector<uint8_t> &&body, uint32_t index,
+                       double startMs, std::shared_ptr<std::atomic<int>> making)
 {
     namespace dc = ps2x::display_clock;
     const uint64_t tag = gsPictureTag(pair.frameField, index, 255u);   // count 255: a picture of the loop
@@ -616,8 +638,18 @@ void submitLoopPicture(PS2Runtime *runtime, const LoopPair &pair, float t, std::
     picture.head = (t < 0.5f && pair.sameLayout) ? pair.envBefore : pair.envThis;
     picture.body = std::move(body);
     picture.tail = pair.deflicker;
-    picture.done = [runtime, shared = pair.deviceFrame, tag](const ps2x::PictureDevice::Result &result) {
-        if (result.drawn && runtime->pictureGs().submitPictureRead(shared->captured, tag))
+    making->fetch_add(1, std::memory_order_acq_rel);
+    picture.done = [runtime, shared = pair.deviceFrame, tag, frame = pair.frame, startMs, making](const ps2x::PictureDevice::Result &result) {
+        // Amendment v3.23 (M3): the picture is done; the loop may start the next one (woken as setLoopWake wakes it).
+        making->fetch_sub(1, std::memory_order_acq_rel);
+        { std::lock_guard<std::mutex> lock(g_loop.mutex); }
+        g_loop.wake.notify_one();
+        if (result.drawn) {
+            // Amendment v3.21: every packet is in the GS: the picture's time from the loop's start of it.
+            std::lock_guard<std::mutex> guard(g_timesMutex);
+            g_times.add(frame, dc::nowMs() - startMs);
+        }
+        if (result.drawn && runtime->pictureGs(result.device).submitPictureRead(shared->captured, tag))
             return;
         // Given up or dropped (the next frame's turn came first), or cut off at its read: it ends here.
         dc::Timed timed;
@@ -630,7 +662,12 @@ void submitLoopPicture(PS2Runtime *runtime, const LoopPair &pair, float t, std::
         outcome.givenUp = true;
         dc::report(outcome);
     };
-    runtime->pictureDevice().submit(std::move(picture));
+    // Amendment v3.22 (M3): to the device with the least work (with two on their way, the free one).
+    std::vector<ps2x::PictureDevice *> devices;
+    for (size_t i = 0, n = runtime->pictureDeviceCount(); i < n; ++i)
+        if (runtime->pictureDeviceReady(i)) // M4: the second once its picture GS exists
+            devices.push_back(&runtime->pictureDevice(i));
+    devices[ps2x::PictureDevice::leastLoaded(devices)]->submit(std::move(picture));
 }
 
 // Amendment v3.20: the loop. While FRAME RATE is above 50 and a pair is there, it starts a picture whenever fewer than
@@ -643,8 +680,35 @@ void loopMain(PS2Runtime *runtime)
     using Clock = std::chrono::steady_clock;
     uint32_t index = 0;
     double lastMoment = -1e300;
-    struct Stats { uint64_t pictures = 0, pairs = 0, full = 0, reached = 0; double buildMs = 0.0, tSum = 0.0; uint64_t lastFrame = ~0ull; } stats;
+    struct Stats {
+        uint64_t pictures = 0, pairs = 0, full = 0, reached = 0, notFit = 0, told = 0, making = 0;
+        // v3.23 (M4): frames whose first picture was not started (two did not fit), of those decided by the game's
+        // device's time (no picture's time known); frames started by the device's time; waits for its reading.
+        uint64_t firstNotFit = 0, byDevice = 0, startedByDevice = 0, waitedDevice = 0;
+        double buildMs = 0.0, tSum = 0.0;
+        uint64_t lastFrame = ~0ull;
+    } stats;
+    dw5xl::smooth::InTheMaking inTheMaking;         // v3.23 (M3): the current pair's pictures started and not yet done
     uint64_t lostSeen = 0;
+    // Amendment v3.21: a frame for which no picture is started shows its own picture (told to the window once).
+    dw5xl::smooth::FramesWithout without;
+    uint64_t pairFrame = ~0ull;
+    const auto tellOwn = [&stats](uint64_t field) {
+        if (field == 0u) return;
+        ps2x::display_clock::announceOwnPlace(field, 0.0, true);   // no longer hidden (v3.20's rule without a pair)
+        ++stats.told;
+    };
+    // DW5XL-DEBUG issue 049 (2026-11-18 evening, the owner's comparison of the two ways, "lets compare them prepare
+    // both"): PS2X_SMOOTH_QUEUED=1: a number of FRAME RATE keeps up to two pictures on their way, as the screen's rate
+    // and UNLOCKED do (v3.20 as committed in 92153c9), instead of starting the next only when the one before has been
+    // handed to the screen. In the one program, so both ways run from the same place (the driver's shader cache).
+    static const bool queued = [] {
+        const char *v = std::getenv("PS2X_SMOOTH_QUEUED");
+        return v && *v == '1';
+    }();
+    std::fprintf(stderr, "[smooth:loop] a number of FRAME RATE: %s\n",
+                 queued ? "up to two pictures on their way (PS2X_SMOOTH_QUEUED=1)"
+                        : "the next picture when the one before has been handed to the screen");
     std::unique_lock<std::mutex> lock(g_loop.mutex);
     while (!runtime->isStopRequested()) {
         const std::shared_ptr<const LoopPair> pair = g_loop.pair;
@@ -652,11 +716,23 @@ void loopMain(PS2Runtime *runtime)
             g_loop.wake.wait_for(lock, std::chrono::milliseconds(20));
             continue;
         }
+        if (pair->frame != pairFrame) {
+            pairFrame = pair->frame;
+            // v3.24: the pair decides its older frame's own picture; the pair before had no picture: its older frame's own
+            tellOwn(without.newPair(pair->frame, pair->frameField, pair->beforeField));
+        }
         const double now = dc::nowMs();
         uint64_t lost = 0;
-        if (!dw5xl::smooth::loopRoom(dc::loopOnTheirWay(now, &lost))) {
-            ++stats.full;
-            g_loop.wake.wait_for(lock, std::chrono::milliseconds(5));   // woken when one ends
+        int notHanded = 0;
+        const int onTheirWay = dc::loopOnTheirWay(now, &lost, &notHanded);
+        // Amendment v3.23 (M3): one picture after another: none is started while one of this pair is in the making.
+        const std::shared_ptr<std::atomic<int>> making = inTheMaking.of(pair->frame);
+        const int stillMaking = making->load(std::memory_order_acquire);
+        const bool number = !queued && dc::loopStep() > 0.0;
+        if (!dw5xl::smooth::loopRoom(onTheirWay, notHanded, number, stillMaking)) {
+            if (dw5xl::smooth::loopRoom(onTheirWay, notHanded, number, 0)) ++stats.making;   // only the making held it
+            else ++stats.full;
+            g_loop.wake.wait_for(lock, std::chrono::milliseconds(5));   // woken when one ends or is done
             continue;
         }
         const double t = dw5xl::smooth::loopT(now, pair->endMs, pair->fieldMs);
@@ -666,6 +742,51 @@ void loopMain(PS2Runtime *runtime)
             g_loop.wake.wait_for(lock, std::chrono::milliseconds(1));   // woken by the next pair
             continue;
         }
+        // Amendment v3.23 (M4): a frame that was told to show its own picture gets no in-between picture afterwards.
+        if (without.told()) {
+            g_loop.wake.wait_for(lock, std::chrono::milliseconds(2));   // woken by the next pair
+            continue;
+        }
+        // Amendment v3.21: only a picture the device can finish before the next frame's end (which gives up what is
+        // not through): now plus the mean time of this frame's and the last frame's pictures.
+        // Amendment v3.23 (M4): a frame's first picture only where two fit, one after the other; and where neither
+        // frame had a picture, the time the game's own device needed for a frame's work stands in for the mean (read
+        // when that device passes this frame's end; until then the loop waits). Nothing known: no picture.
+        double pictures = 0.0;
+        {
+            std::lock_guard<std::mutex> guard(g_timesMutex);
+            pictures = g_times.expected(pair->frame);
+        }
+        const bool deviceRead = pair->deviceFrame && pair->deviceFrame->gameRead.load(std::memory_order_acquire);
+        const double device = deviceRead ? pair->deviceFrame->gameMs : dw5xl::smooth::kNoTime;
+        const bool first = !without.anyStarted();
+        const dw5xl::smooth::Start start =
+            dw5xl::smooth::loopStart(now, pair->endMs + pair->fieldMs, pictures, deviceRead, device, first);
+        if (start == dw5xl::smooth::Start::Wait) {
+            ++stats.waitedDevice;
+            g_loop.wake.wait_for(lock, std::chrono::milliseconds(1));   // woken when the game's device is read
+            continue;
+        }
+        if (first && dc::logTimeline())
+            // One line a frame, at the decision on its first picture (the probes read the frames' kinds from it).
+            std::fprintf(stderr, "[smooth:first] frame=%llu after=%.3f pictures=%.3f device=%.3f start=%d\n",
+                         static_cast<unsigned long long>(pair->frame), now - pair->endMs, pictures, device,
+                         start == dw5xl::smooth::Start::Yes ? 1 : 0);
+        if (start == dw5xl::smooth::Start::No) {
+            ++stats.notFit;
+            if (first) {
+                ++stats.firstNotFit;
+                if (!(pictures > 0.0)) ++stats.byDevice;
+            }
+            tellOwn(without.noRoom());                                  // none started for this frame: its own
+            g_loop.wake.wait_for(lock, std::chrono::milliseconds(2));   // woken by the next pair
+            continue;
+        }
+        if (first && !(pictures > 0.0)) ++stats.startedByDevice;
+        // Amendment v3.24: the pair's first picture hides the older frame's own picture (it is on screen in the same
+        // stretch of time as this pair's pictures); told before the picture can reach the window.
+        if (const uint64_t hide = without.started())
+            dc::announceOwnPlace(hide, 0.0, false);
         lastMoment = moment;
         lock.unlock();
         const auto t0 = Clock::now();
@@ -674,7 +795,7 @@ void loopMain(PS2Runtime *runtime)
                              pair->useGif ? &pair->gif : nullptr);
         stats.buildMs += std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
         if (!runtime->isStopRequested())
-            submitLoopPicture(runtime, *pair, static_cast<float>(t), std::move(body), index % 255u + 1u);
+            submitLoopPicture(runtime, *pair, static_cast<float>(t), std::move(body), index % 255u + 1u, now, making);
         ++index;
         ++stats.pictures;
         stats.tSum += t;
@@ -686,11 +807,18 @@ void loopMain(PS2Runtime *runtime)
             const double n = static_cast<double>(stats.pictures);
             std::fprintf(stderr, "[smooth:loop] %llu pictures for %llu pairs of frames (%.2f a pair), t %.3f on average, "
                          "build %.3f ms each; waited for room %llu times, for the next pair %llu times; %llu pictures lost "
-                         "without an end heard of\n",
+                         "without an end heard of; not started for want of time %llu times (v3.21), frames shown with "
+                         "their own picture %llu; waited for the picture before %llu times (v3.23); frames without a "
+                         "first picture because two did not fit %llu, %llu of them by the game's device's time; frames "
+                         "started by the game's device's time %llu; waited for its reading %llu times (v3.23 M4)\n",
                          static_cast<unsigned long long>(stats.pictures), static_cast<unsigned long long>(stats.pairs),
                          n / static_cast<double>(std::max<uint64_t>(stats.pairs, 1u)), stats.tSum / n, stats.buildMs / n,
                          static_cast<unsigned long long>(stats.full), static_cast<unsigned long long>(stats.reached),
-                         static_cast<unsigned long long>(lost - lostSeen));
+                         static_cast<unsigned long long>(lost - lostSeen), static_cast<unsigned long long>(stats.notFit),
+                         static_cast<unsigned long long>(stats.told), static_cast<unsigned long long>(stats.making),
+                         static_cast<unsigned long long>(stats.firstNotFit), static_cast<unsigned long long>(stats.byDevice),
+                         static_cast<unsigned long long>(stats.startedByDevice),
+                         static_cast<unsigned long long>(stats.waitedDevice));
             lostSeen = lost;
             const uint64_t last = stats.lastFrame;
             stats = Stats{};
@@ -737,6 +865,8 @@ void makePictures(uint8_t *ram, PS2Runtime *runtime, uint32_t list, bool tte, co
     // The instant of the frame before (amendment v3.14: a picture's game moment lies between the two).
     const double beforeInstantMs = g_clock.have && haveInstant && instantMs > g_clock.instantMs ? g_clock.instantMs
                                                                                                 : instantMs - at.fieldMs;
+    // Amendment v3.24: the field the frame before's list was sent in (its own picture is decided by this frame's pair).
+    const uint64_t beforeSendField = g_clock.have ? g_clock.field : 0u;
     {
         // A break in the game's own clock since the frame before (g_clock, above).
         const uint64_t loads = runtime->stateLoadCount();
@@ -899,8 +1029,17 @@ void makePictures(uint8_t *ram, PS2Runtime *runtime, uint32_t list, bool tte, co
             deviceFrame = std::make_shared<DeviceFrame>();
             const uint64_t frame = g_newFrames;
             auto job = [runtime, frame, frameField, shared = deviceFrame, copyPages] {
+                // Amendment v3.23 (M4): the game's device has done everything sent before this frame's end: its work
+                // since the frame end before is a frame's VIF1/VU1 work (the frame before's list). The loop waits for
+                // this where no picture's time is known.
+                shared->gameMs = g_gameDevice.atFrameEnd(frame, ps2x::device::stats(runtime->memory()).workerBusyNs);
+                shared->gameRead.store(true, std::memory_order_release);
+                { std::lock_guard<std::mutex> lock(g_loop.mutex); }
+                g_loop.wake.notify_one();
                 shared->captured = runtime->gs().captureFieldScanoutRequest(frameField + 1u);
-                runtime->pictureDevice().takeStart(frame, runtime->memory().m_vif1, runtime->vu1());
+                // Amendment v3.22 (M3): every pictures' device starts this frame's pictures from the same copy.
+                for (size_t i = 0, n = runtime->pictureDeviceCount(); i < n; ++i)
+                    runtime->pictureDevice(i).takeStart(frame, runtime->memory().m_vif1, runtime->vu1());
                 runtime->gifArbiter().submitCall([runtime, frame, copyPages] {
                     runtime->pictureDevice().open(frame, copyPages);
                 });
@@ -937,7 +1076,7 @@ void makePictures(uint8_t *ram, PS2Runtime *runtime, uint32_t list, bool tte, co
             if (!read) return;
             // Amendment v3.9: the read is refused when the three reads before it are unfinished on the graphics
             // card (nothing waits for the card on a picture's behalf): the picture is cut off, as below.
-            if (result.drawn && runtime->pictureGs().submitPictureRead(shared->captured, tag))
+            if (result.drawn && runtime->pictureGs(result.device).submitPictureRead(shared->captured, tag))
                 return;
             // Given up or dropped (the next frame's end or its page copy came first), cut off before its
             // drawing or at its read (no place for its read), or not started because its place had passed
@@ -954,7 +1093,10 @@ void makePictures(uint8_t *ram, PS2Runtime *runtime, uint32_t list, bool tte, co
             outcome.skipped = result.skipped;
             dc::report(outcome);
         };
-        runtime->pictureDevice().submit(std::move(picture));
+        // Amendment v3.22 (M4): frames take turns on the devices (even frames the first), so criterion 6d's check
+        // (PS2X_SMOOTH_DEVICE2_CHECK) covers each device.
+        const size_t device = runtime->pictureDeviceCount() > 1u && runtime->pictureDeviceReady(1u) ? g_newFrames % 2u : 0u;
+        runtime->pictureDevice(device).submit(std::move(picture));
     };
     if (g_blendedOnly) {
         const bool haveBefore = g_beforeFrame + 1u == g_newFrames && !g_listBefore.stream.empty();
@@ -1023,8 +1165,8 @@ void makePictures(uint8_t *ram, PS2Runtime *runtime, uint32_t list, bool tte, co
         if (g_show && g_fixedT < 0.0f && g_read && haveInstant && dc::published(grid)) {
             // Amendment v3.20 (approved 2026-11-18): the pictures are drawn in a loop, one at a time, each for the
             // moment it is started (loopMain). This frame end plans none: it opens the frame's turn on the pictures'
-            // device and hands the loop the pair of frames, unchanged until the next frame end. The game's own picture
-            // of this frame is not shown while the loop draws for it (the window: display_clock::ownShownInLoop).
+            // device and hands the loop the pair of frames, unchanged until the next frame end. Amendment v3.24: the
+            // pair's first picture hides the frame before's own picture (the window: display_clock::ownShownInLoop).
             const bool restart = g_lastTimedFrame + 1u != g_newFrames || g_clock.pending;
             g_clock.pending = false;
             g_lastTimedFrame = g_newFrames;
@@ -1040,6 +1182,7 @@ void makePictures(uint8_t *ram, PS2Runtime *runtime, uint32_t list, bool tte, co
                 auto pair = std::make_shared<LoopPair>();
                 pair->frame = g_newFrames;
                 pair->frameField = frameField;
+                pair->beforeField = beforeSendField;
                 pair->endMs = listMs;               // the frame end (FrameAt::takenMs)
                 pair->instantMs = instantMs;
                 pair->beforeInstantMs = beforeInstantMs;
@@ -1056,7 +1199,8 @@ void makePictures(uint8_t *ram, PS2Runtime *runtime, uint32_t list, bool tte, co
                 pair->deflicker = deflicker;
                 pair->deviceFrame = openTurn();
                 queued = 1u;                        // the frame's turn is open: the frame's logs below are written
-                dc::announceOwnPlace(at.sendField, 0.0, false);   // its own picture: not shown (v3.20)
+                // Amendment v3.24: nothing is hidden here. The pair's first picture, when the loop starts it, hides the
+                // frame before's own picture (loopMain; v3.20 hid this frame's own picture here).
                 startLoop(runtime);
                 setLoopPair(std::move(pair));
             }
@@ -1085,9 +1229,23 @@ void makePictures(uint8_t *ram, PS2Runtime *runtime, uint32_t list, bool tte, co
         return;
     }
     if ((g_frames + 1u) % 250u == 0u) {
-        const ps2x::PictureDevice::Totals now = runtime->pictureDevice().totals();
+        // Amendment v3.22: the devices' totals together.
+        ps2x::PictureDevice::Totals now;
+        for (size_t i = 0, count = runtime->pictureDeviceCount(); i < count; ++i) {
+            const ps2x::PictureDevice::Totals one = runtime->pictureDevice(i).totals();
+            now.pictures += one.pictures;
+            now.givenUp += one.givenUp;
+            now.skipped += one.skipped;
+            now.dropped += one.dropped;
+            now.workNs += one.workNs;
+            now.bytes += one.bytes;
+            now.givenUpNs += one.givenUpNs;
+            now.setupNs += one.setupNs;
+            now.vu1Ns += one.vu1Ns;
+            now.gifNs += one.gifNs;
+        }
         const ps2x::PictureDevice::Totals &was = g_device2Before;
-        const GifArbiter::SideTotals side = runtime->gifArbiter().sideTotals();
+        const GifArbiter::SideTotals side = runtime->pictureSideTotals(); // v3.22 (M4): the readers'
         const double n = static_cast<double>(std::max<uint64_t>(now.pictures - was.pictures, 1u));
         std::fprintf(stderr, "[smooth:device2] %llu pictures on their own device, %llu given up, %llu dropped on the GS "
                      "side; per picture: VIF1 and VU1 %.3f ms, the GS's reading of its packets %.3f ms (%.0f packets; the "
@@ -1100,6 +1258,18 @@ void makePictures(uint8_t *ram, PS2Runtime *runtime, uint32_t list, bool tte, co
                      static_cast<double>(side.packets - g_sideBefore.packets) / n,
                      static_cast<double>(side.gaveWay - g_sideBefore.gaveWay) / n,
                      static_cast<double>(now.bytes - was.bytes) / 1048576.0 / n);
+        // Amendment v3.22 M2: the work spent on pictures given up; DW5XL-DEBUG PS2X_SMOOTH_PROFILE=1: a drawn
+        // picture's VIF1/VU1 work in parts (the VIF1 unit's own is what the other parts leave).
+        const uint64_t givenUp = now.givenUp - was.givenUp, work = now.workNs - was.workNs;
+        const uint64_t setup = now.setupNs - was.setupNs, vu1 = now.vu1Ns - was.vu1Ns, gif = now.gifNs - was.gifNs;
+        std::fprintf(stderr, "[smooth:device2:parts] given up: %llu pictures, %.3f ms of VIF1 and VU1 in all (%.3f each); "
+                     "per picture drawn: start copy %.3f ms, VU1 %.3f ms, GIF packets %.3f ms, the VIF1 unit's own %.3f ms "
+                     "(parts %s)\n",
+                     static_cast<unsigned long long>(givenUp), static_cast<double>(now.givenUpNs - was.givenUpNs) / 1e6,
+                     static_cast<double>(now.givenUpNs - was.givenUpNs) / 1e6 / static_cast<double>(std::max<uint64_t>(givenUp, 1u)),
+                     static_cast<double>(setup) / 1e6 / n, static_cast<double>(vu1) / 1e6 / n, static_cast<double>(gif) / 1e6 / n,
+                     static_cast<double>(work > setup + vu1 + gif ? work - setup - vu1 - gif : 0u) / 1e6 / n,
+                     setup + vu1 + gif != 0u ? "measured" : "not measured: PS2X_SMOOTH_PROFILE is off");
         g_device2Before = now;
         g_sideBefore = side;
     }

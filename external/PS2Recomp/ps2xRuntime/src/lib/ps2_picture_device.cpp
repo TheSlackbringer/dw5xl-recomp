@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <optional>
 
 namespace ps2x
 {
@@ -41,6 +42,26 @@ namespace ps2x
         // A picture of a frame that is over stops at its next VIF code (as the game's device stops a transfer at
         // its checkpoint), or where the GS side refuses its packets: a private signal, never seen outside the device.
         struct GivenUp {};
+        // Amendment v3.22: unit numbers, shared by every device, so they rise in the order pictures are handed over.
+        std::atomic<uint64_t> g_units{0};
+    }
+
+    unsigned PictureDevice::devicesFor(unsigned logicalProcessors, const char *setting)
+    {
+        // Amendment v3.23 (M2): the second device is parked. Two devices make two pictures of nearly the same moment
+        // (fact 23), and their readers hold the game up at the renderer's lock (fact 21). Until v3.23: two where
+        // logicalProcessors >= kGameBusyThreads + kSecondDeviceThreads.
+        (void)logicalProcessors;
+        return setting && setting[0] == '2' && setting[1] == '\0' ? 2u : 1u;
+    }
+
+    size_t PictureDevice::leastLoaded(const std::vector<PictureDevice *> &devices)
+    {
+        size_t best = 0;
+        for (size_t i = 1; i < devices.size(); ++i)
+            if (devices[i]->load() < devices[best]->load())
+                best = i;
+        return best;
     }
 
     struct PictureDevice::Counters
@@ -74,6 +95,22 @@ namespace ps2x
         void vif1Gif(const uint8_t *bytes, uint32_t size, bool) override { device.addPacket(GifPathId::Path2, bytes, size, part); }
         void vif1Start(bool resume, uint32_t startPC, uint32_t top, uint32_t itop) override
         {
+            // DW5XL-DEBUG PS2X_SMOOTH_PROFILE (v3.22 M2): the VU1 run's time, its GIF packets counted apart.
+            struct Timed
+            {
+                PictureDevice &d;
+                std::chrono::steady_clock::time_point from;
+                explicit Timed(PictureDevice &device) : d(device), from(std::chrono::steady_clock::now()) { d.m_inVu1 = true; }
+                ~Timed()
+                {
+                    d.m_inVu1 = false;
+                    d.m_runVu1Ns += static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                        std::chrono::steady_clock::now() - from).count());
+                }
+            };
+            std::optional<Timed> timed;
+            if (device.m_profile)
+                timed.emplace(device);
             if (resume)
                 vu.resume(vif1.vu1Code, PS2_VU1_CODE_SIZE, vif1.vu1Data, PS2_VU1_DATA_SIZE, gs, nullptr, top, itop, 65536);
             else
@@ -90,11 +127,14 @@ namespace ps2x
         }
     };
 
-    PictureDevice::PictureDevice(GS &anyGs, Hooks hooks)
+    PictureDevice::PictureDevice(GS &anyGs, Hooks hooks, unsigned index)
         : m_hooks(std::move(hooks)), m_unit(std::make_unique<Unit>(*this, anyGs)), m_counters(std::make_shared<Counters>())
     {
+        m_index = index;
         if (const char *v = std::getenv("PS2X_SMOOTH_CUT_EVERY"); v && *v)
             m_cutEvery = std::strtoull(v, nullptr, 0);
+        if (const char *v = std::getenv("PS2X_SMOOTH_PROFILE"); v && *v && *v != '0')
+            m_profile = true; // DW5XL-DEBUG (v3.22 M2)
         m_thread = std::thread([this]
         {
             ThreadNaming::SetCurrentThreadName("ps2-pictures");
@@ -175,13 +215,20 @@ namespace ps2x
             m_hooks.allow(frame);
     }
 
-    void PictureDevice::submit(Picture picture)
+    uint64_t PictureDevice::submit(Picture picture)
     {
+        // Amendment v3.22: numbered and announced before the device can make a packet of it.
+        picture.unit = g_units.fetch_add(1u, std::memory_order_relaxed) + 1u;
+        const uint64_t unit = picture.unit;
+        m_load.fetch_add(1, std::memory_order_acq_rel);
+        if (m_hooks.announce)
+            m_hooks.announce(unit, picture.frame);
         {
             std::lock_guard<std::mutex> lock(m_mutex);
             m_queue.push_back(std::move(picture));
         }
         m_wake.notify_all();
+        return unit;
     }
 
     void PictureDevice::waitIdle()
@@ -232,6 +279,8 @@ namespace ps2x
             }
             else
             {
+                if (m_hooks.end)
+                    m_hooks.end(picture.unit); // v3.22: it ends without a batch
                 Result result;
                 result.skipped = passed;
                 if (picture.done)
@@ -240,6 +289,7 @@ namespace ps2x
                 ++(passed ? m_totals.skipped : m_totals.givenUp);
             }
             start.reset();
+            m_load.fetch_sub(1, std::memory_order_acq_rel);
             lock.lock();
             m_busy = false;
             m_still.notify_all();
@@ -281,6 +331,24 @@ namespace ps2x
 
     void PictureDevice::addPacket(GifPathId path, const uint8_t *bytes, uint32_t size, uint8_t part)
     {
+        // DW5XL-DEBUG PS2X_SMOOTH_PROFILE (v3.22 M2): the packet's time, batch hand-over included.
+        struct Timed
+        {
+            PictureDevice &d;
+            std::chrono::steady_clock::time_point from;
+            explicit Timed(PictureDevice &device) : d(device), from(std::chrono::steady_clock::now()) {}
+            ~Timed()
+            {
+                const uint64_t ns = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    std::chrono::steady_clock::now() - from).count());
+                d.m_runGifNs += ns;
+                if (d.m_inVu1)
+                    d.m_runGifInVu1Ns += ns;
+            }
+        };
+        std::optional<Timed> timed;
+        if (m_profile)
+            timed.emplace(*this);
         GifArbiter::SideBatch &batch = *m_batch;
         batch.packets.push_back({path, static_cast<uint32_t>(batch.bytes.size()), size});
         batch.bytes.insert(batch.bytes.end(), bytes, bytes + size);
@@ -316,8 +384,11 @@ namespace ps2x
         m_packets = 0;
         m_cutAt = m_cutEvery != 0u && ++m_runs % m_cutEvery == 0u ? 1u + (m_runs / m_cutEvery * 97u) % 1000u : 0u;
         m_batch.reset();
-        ++m_unitNumber;
+        m_unitNumber = picture.unit; // v3.22: numbered at submit()
         newBatch(picture.frame);
+        m_runVu1Ns = m_runGifNs = m_runGifInVu1Ns = 0; // DW5XL-DEBUG PS2X_SMOOTH_PROFILE (v3.22 M2)
+        const uint64_t setupNs = m_profile ? static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                                 Clock::now() - began).count()) : 0u;
 
         bool gaveUp = false;
         try
@@ -343,6 +414,7 @@ namespace ps2x
             // The picture's last batch: what follows its last packet on the GS side.
             Result result;
             result.drawn = true;
+            result.device = m_index; // v3.22 (M4)
             if (picture.hashBody)
             {
                 result.bodyHash = m_bodyHash.hash;
@@ -364,18 +436,24 @@ namespace ps2x
             }
         }
         m_batch.reset();
+        if (gaveUp && m_hooks.end)
+            m_hooks.end(picture.unit); // v3.22: it ends without its last batch
         if (gaveUp && picture.done)
             picture.done(Result{});
         std::lock_guard<std::mutex> lock(m_mutex);
         if (gaveUp)
         {
             ++m_totals.givenUp;
+            m_totals.givenUpNs += workNs;
         }
         else
         {
             ++m_totals.pictures;
             m_totals.workNs += workNs;
             m_totals.bytes += m_bytes;
+            m_totals.setupNs += setupNs;
+            m_totals.vu1Ns += m_runVu1Ns - m_runGifInVu1Ns;
+            m_totals.gifNs += m_runGifNs;
         }
     }
 }

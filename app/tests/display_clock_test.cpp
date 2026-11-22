@@ -512,6 +512,51 @@ int main()
         check(ownShownInLoop(false, 100.0, 95.0) && !ownShownInLoop(false, 100.0, 105.0),
               "v3.20: an own picture of a frame without in-between pictures is shown when its moment is the newest");
     }
+    {
+        // Amendment v3.20, fixed 2026-11-18 evening (work log 17:13, fault 1): the loop's pictures on their way, and
+        // of those the ones the window has not yet handed to the screen.
+        loopForget();
+        Timed a;
+        a.loop = true;
+        a.queuedMs = 1000.0;
+        Timed b = a;
+        b.queuedMs = 1005.0;
+        announce(0x1001u, a);
+        announce(0x1002u, b);
+        int notHanded = -1;
+        const int way0 = loopOnTheirWay(1010.0, nullptr, &notHanded);
+        check(way0 == 2 && notHanded == 2, "v3.20: two pictures started: two on their way, two not yet handed");
+        loopHanded(0x1001u);
+        const int way1 = loopOnTheirWay(1012.0, nullptr, &notHanded);
+        check(way1 == 2 && notHanded == 1,
+              "v3.20: the first handed to the screen: still two on their way (until shown), one not yet handed");
+        loopEnded(0x1001u);
+        loopHanded(0x1002u);
+        const int way2 = loopOnTheirWay(1014.0, nullptr, &notHanded);
+        check(way2 == 1 && notHanded == 0, "v3.20: the first shown and the second handed: one on its way, none to hand");
+        loopHanded(0x1003u); // never announced
+        const int way3 = loopOnTheirWay(1015.0, nullptr, &notHanded);
+        check(way3 == 1 && notHanded == 0, "v3.20: handing a picture that is not on its way changes nothing");
+        loopForget();
+        const int way4 = loopOnTheirWay(1016.0, nullptr, &notHanded);
+        check(way4 == 0 && notHanded == 0, "v3.20: forgotten (the pictures switched off): none on their way");
+    }
+    {
+        // Fixed 2026-11-18 night (work log 22:53, cause 2): the window's turn times leave out a turn while the game is
+        // paused (the MENU's pages being built took 310 ms once and held the next pictures back by 300 ms each).
+        TurnTimes turns;
+        check(turns.longest() == 0.0, "no turn yet: 0");
+        turns.note(2.0, false);
+        turns.note(5.0, false);
+        turns.note(332.7, true);
+        turns.note(3.0, false);
+        check(std::fabs(turns.longest() - 5.0) < 1e-9, "a turn while the game is paused (332.7 ms) is not kept: the longest is 5");
+        turns.note(40.0, false);
+        check(std::fabs(turns.longest() - 40.0) < 1e-9, "a slow turn of the running game is kept: 40");
+        for (int i = 0; i < 32; ++i)
+            turns.note(1.0, false);
+        check(std::fabs(turns.longest() - 1.0) < 1e-9, "after 32 more turns it is gone: the last 32 only");
+    }
     std::printf("%s (%d failed)\n", failures ? "FAIL" : "PASS", failures);
     return failures ? 1 : 0;
 }

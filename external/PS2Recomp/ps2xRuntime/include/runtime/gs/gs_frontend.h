@@ -211,6 +211,9 @@ public:
     // Issue 049 (amendment v3.12 step 3): the renderer's link for a window that presents by itself; nothing when
     // the renderer has none (GSRasterBackend::PresenterLink).
     std::shared_ptr<GSVulkanPresenterLink> presenterLink();
+    // Issue 049, amendment v3.22 (M4): this memory's picture reads go to the hand-over of `first`'s in-between
+    // pictures (GSRasterBackend::SharePictureHandover). False where the renderer cannot.
+    bool sharePictureHandoverWith(GS &first);
     void setAASamples(uint32_t samples);
     uint32_t getAASamples() const;
     // Issue 068 (runtime/gs/gs_aa_choice.h): the renderer's limit of samples a pixel on this graphics card, and

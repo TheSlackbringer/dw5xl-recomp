@@ -95,6 +95,8 @@ namespace ps2x::device
         uint64_t drains = 0;         // drains that had un-applied work
         uint64_t blockingDrains = 0; // drains that had to wait for the worker
         uint64_t drainWaitNs = 0;
+        // The time of the device's units of work, summed (two clock readings each; on the worker, or inline without
+        // one). Issue 049 (v3.23, M4) reads it at each game frame's end: the work between two ends is a frame's.
         uint64_t workerBusyNs = 0;
         uint64_t workerIdleNs = 0;
         bool async = false;

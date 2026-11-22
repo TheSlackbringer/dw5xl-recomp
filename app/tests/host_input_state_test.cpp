@@ -67,6 +67,24 @@ void startPoll(InputState &state, const RawPad *pad0 = nullptr, const RawPad *pa
         state.pad(index, pads[index] != nullptr, pads[index]);
 }
 
+// Issue 049 (fixed 2026-11-18 night): the start of a poll that keeps the presses (no turn has read the keys since the
+// last poll), with the pad in place 0.
+void keepingPoll(InputState &state, const RawPad *pad0 = nullptr)
+{
+    state.beginPoll(true);
+    state.pad(0, pad0 != nullptr, pad0, true);
+    for (int index = 1; index < 4; ++index)
+        state.pad(index, false, nullptr, true);
+}
+
+int padButtonsPressed(const InputState &state, int pad)
+{
+    int pressed = 0;
+    for (int button = 0; button < 40; ++button)
+        pressed += state.padButtonPressed(pad, button) ? 1 : 0;
+    return pressed;
+}
+
 int padButtonsDown(const InputState &state, int pad)
 {
     int down = 0;
@@ -582,11 +600,48 @@ void together()
               s.padButtonDown(0, 5) && !s.padButtonPressed(0, 5),
           "the poll the focus goes in: key and button let go, pad button still down, not pressed");
 }
+
+// Issue 049 (fixed 2026-11-18 night, work log 22:53, cause 4: Esc did not open the MENU while the in-between pictures
+// ran). The window polls in every turn, and some turns end before the keys are read (a turn woken early for a picture,
+// the turn of a game's own picture that is not shown). A poll after such a turn keeps the presses, so a key pressed in
+// it is still "pressed" when the next turn reads the keys.
+void keptPresses()
+{
+    constexpr int kKeyEscape = 256; // glfw3.h
+    InputState s;
+    startPoll(s);                    // a turn that reads the keys
+    startPoll(s);                    // the next turn polls (the keys were read) ...
+    s.key(kKeyEscape, kPress);       // ... Esc goes down in its poll, and the turn ends before the keys are read
+    keepingPoll(s);                  // the turn after keeps the presses
+    check(s.keyPressed(kKeyEscape) && s.keyDown(kKeyEscape),
+          "a key pressed in a turn that did not read the keys is still pressed in the next turn's poll");
+    startPoll(s);                    // that turn read it; the next poll is raylib's
+    check(!s.keyPressed(kKeyEscape) && s.keyDown(kKeyEscape), "once read, the next poll: down, no longer pressed");
+
+    InputState r;                    // raylib's rule alone, for comparison: the press is gone one poll later
+    startPoll(r);
+    startPoll(r);
+    r.key(kKeyEscape, kPress);
+    startPoll(r);
+    check(!r.keyPressed(kKeyEscape), "without keeping the presses, a key pressed one poll ago is no longer pressed");
+
+    InputState p;                    // a pad button pressed in a turn that did not read
+    RawPad pad = restingPad();
+    startPoll(p, &pad);
+    pad.buttons[0] = kPress;         // GLFW's first button (raylib's right face down)
+    startPoll(p, &pad);
+    keepingPoll(p, &pad);
+    check(padButtonsPressed(p, 0) == 1 && padButtonsDown(p, 0) == 1,
+          "a pad button pressed in a turn that did not read is still pressed in the next turn's poll");
+    startPoll(p, &pad);
+    check(padButtonsPressed(p, 0) == 0 && padButtonsDown(p, 0) == 1, "once read: down, no longer pressed");
+}
 } // namespace
 
 int main()
 {
     keys();
+    keptPresses();
     mouse();
     focus();
     pads();

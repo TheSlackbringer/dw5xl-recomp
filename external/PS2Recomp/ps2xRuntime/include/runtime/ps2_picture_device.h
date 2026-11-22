@@ -60,6 +60,7 @@ namespace ps2x
             bool skipped = false;    // not drawn because its place had passed when its turn came (Picture::notAfterMs)
             uint64_t bodyHash = 0;   // Picture::hashBody: the body's packets (GifStreamHash) and their bytes
             uint64_t bodyBytes = 0;
+            unsigned device = 0;     // amendment v3.22 (M4): the device that made it (its picture memory has it)
         };
         // One picture: three VIF1 streams run one after the other from its frame's start state.
         struct Picture
@@ -74,6 +75,9 @@ namespace ps2x
             // Called once. Drawn: on the GS side right after the picture's last packet (the place for its read).
             // Not drawn: on the thread that gave it up or dropped it.
             std::function<void(const Result &)> done;
+            // Amendment v3.22: set by submit(): the picture's unit number, rising in the order pictures are handed
+            // over to any device (its batches say it).
+            uint64_t unit = 0;
         };
         struct Hooks
         {
@@ -84,19 +88,39 @@ namespace ps2x
             std::function<bool(uint64_t frame)> dropBefore;
             // ... and after `prepare` reads the batches of frames up to `frame`.
             std::function<void(uint64_t frame)> allow;
+            // Amendment v3.22 (M3, two devices): a picture handed over is announced with its unit and frame before it
+            // can make a packet (submit's thread), so the GS side reads pictures whole and in that order; one that
+            // ends without its last batch (not started, given up, refused) says so once (the device's thread).
+            std::function<void(uint64_t unit, uint64_t frame)> announce;
+            std::function<void(uint64_t unit)> end;
         };
         // A batch leaves for the GS side when it holds this many packets or bytes, and at a picture's end.
         static constexpr size_t kBatchPackets = 32u, kBatchBytes = 64u * 1024u;
 
-        // `anyGs`: VU1's interface wants a GS; a VU with a host never uses it.
-        PictureDevice(GS &anyGs, Hooks hooks);
+        // `anyGs`: VU1's interface wants a GS; a VU with a host never uses it. `index`: the device's number
+        // (amendment v3.22, M4: its results say it).
+        PictureDevice(GS &anyGs, Hooks hooks, unsigned index = 0u);
+        unsigned index() const { return m_index; }
         ~PictureDevice();
         PictureDevice(const PictureDevice &) = delete;
         PictureDevice &operator=(const PictureDevice &) = delete;
 
         void takeStart(uint64_t frame, const Vif1Unit &vif1, const VU1Interpreter &vu1);
         void open(uint64_t frame, const std::function<void()> &prepare);
-        void submit(Picture picture);
+        // Returns the picture's unit number (amendment v3.22).
+        uint64_t submit(Picture picture);
+        // Amendment v3.22: the pictures handed to this device whose VIF1/VU1 work has not ended (waiting or running).
+        int load() const { return m_load.load(std::memory_order_acquire); }
+        // How many pictures' devices a PC gets. Amendment v3.23 (M2): one, unless `setting` (DW5XL-DEBUG
+        // PS2X_SMOOTH_DEVICES) is "2": the second device and the readers of v3.22's M3 and M4 are parked until it is
+        // decided whether pictures may end after the game's next frame end. Until v3.23 (v3.22, M3 and M4): two where
+        // `logicalProcessors` left one for each of the second device's two threads (the device and its reader)
+        // beside the game's own busy threads (kGameBusyThreads: the EE, the game's device, the GS thread, the first
+        // pictures' device and its reader, the IOP, the sound and the window); the numbers are kept for that decision.
+        static constexpr unsigned kGameBusyThreads = 8u, kSecondDeviceThreads = 2u;
+        static unsigned devicesFor(unsigned logicalProcessors, const char *setting);
+        // The device with the least work (the first of those with as little); 0 for an empty list.
+        static size_t leastLoaded(const std::vector<PictureDevice *> &devices);
         // Blocks until no picture whose frame's start is taken is waiting for or in its VIF1/VU1 work (tests,
         // shutdown). The GS side may still hold packets.
         void waitIdle();
@@ -109,6 +133,12 @@ namespace ps2x
             uint64_t dropped = 0;  // of `pictures`: dropped on the GS side
             uint64_t workNs = 0;   // VIF1 and VU1 (the pictures counted in `pictures`)
             uint64_t bytes = 0;    // their GIF bytes
+            uint64_t givenUpNs = 0; // VIF1 and VU1 of the pictures given up in that work (amendment v3.22 M2)
+            // DW5XL-DEBUG PS2X_SMOOTH_PROFILE=1 (amendment v3.22 M2, measurement only): `workNs` in parts, for the
+            // pictures counted in `pictures`: the start copy and the first batch, VU1 runs (without the GIF packets
+            // they hand over), the GIF packets (collected into batches and handed to the GS side). The rest of
+            // `workNs` is the VIF1 unit's own (its codes and unpacks). Zero without the switch.
+            uint64_t setupNs = 0, vu1Ns = 0, gifNs = 0;
         };
         Totals totals() const;
 
@@ -149,6 +179,9 @@ namespace ps2x
         // GS side. For proving that the pictures after a cut-off one are whole. Unset: nothing.
         uint64_t m_cutEvery = 0, m_runs = 0, m_cutAt = 0, m_packets = 0;
         bool cutNow() const { return m_cutAt != 0u && m_packets >= m_cutAt; }
+        // DW5XL-DEBUG PS2X_SMOOTH_PROFILE=1 (v3.22 M2): the running picture's parts (the device's thread only).
+        bool m_profile = false, m_inVu1 = false;
+        uint64_t m_runVu1Ns = 0, m_runGifNs = 0, m_runGifInVu1Ns = 0;
 
         mutable std::mutex m_mutex;
         std::condition_variable m_wake;                 // the device's thread: a picture to run, a start taken
@@ -158,6 +191,8 @@ namespace ps2x
         std::atomic<uint64_t> m_startFrame{0};          // the newest frame whose start is taken; earlier ones are given up
         bool m_busy = false;                            // a picture is in its VIF1/VU1 work
         bool m_stop = false;
+        std::atomic<int> m_load{0};                     // v3.22: see load()
+        unsigned m_index = 0;                           // v3.22: see index()
         Totals m_totals;                                // pictures, givenUp, workNs, bytes (dropped: m_counters)
         std::thread m_thread;
     };
