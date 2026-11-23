@@ -48,11 +48,16 @@ namespace ps2x
 
     unsigned PictureDevice::devicesFor(unsigned logicalProcessors, const char *setting)
     {
-        // Amendment v3.23 (M2): the second device is parked. Two devices make two pictures of nearly the same moment
-        // (fact 23), and their readers hold the game up at the renderer's lock (fact 21). Until v3.23: two where
-        // logicalProcessors >= kGameBusyThreads + kSecondDeviceThreads.
-        (void)logicalProcessors;
-        return setting && setting[0] == '2' && setting[1] == '\0' ? 2u : 1u;
+        // Amendment v3.25 (M4, approved 2026-11-22): the second device is used again where the PC has the processors
+        // for it, by v3.22's numbers. Its pictures are spaced by half a picture at their start (the loop), so two do
+        // not show nearly the same moment (fact 23), and read on the pictures' own device object (M3), so the game is
+        // not held up at its renderer's lock (fact 21). From v3.23 (M2) to v3.25 M3 it was parked (one device).
+        // DW5XL-DEBUG PS2X_SMOOTH_DEVICES=1 or 2 decides for a test; any other setting leaves it to the processors.
+        if (setting && setting[0] == '1' && setting[1] == '\0')
+            return 1u;
+        if (setting && setting[0] == '2' && setting[1] == '\0')
+            return 2u;
+        return logicalProcessors >= kGameBusyThreads + kSecondDeviceThreads ? 2u : 1u;
     }
 
     size_t PictureDevice::leastLoaded(const std::vector<PictureDevice *> &devices)

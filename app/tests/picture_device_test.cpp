@@ -952,16 +952,22 @@ void runSideOrder()
 void runDeviceCount()
 {
     using ps2x::PictureDevice;
-    // Amendment v3.23 (M2, approved 2026-11-19): the second device and the readers are parked (they add repeats of a
-    // moment, fact 23, and hold the game up, fact 21). Until v3.23 this part said: two from ten logical processors.
+    // Amendment v3.25 (M4, approved 2026-11-22): the second device is used again where the PC has the processors for
+    // it, by v3.22's numbers (kGameBusyThreads + kSecondDeviceThreads: ten logical processors); its pictures go to the
+    // frame's memory (M3's readers). From v3.23 (M2) to v3.25 M3 this part said: one device without the setting,
+    // however many processors (the second was parked: repeats of a moment, fact 23, and the game held up, fact 21).
     check(PictureDevice::devicesFor(32u, "2") == 2u && PictureDevice::devicesFor(4u, "2") == 2u,
           "19. a setting of 2 gives two devices, whatever the processor count");
-    check(PictureDevice::devicesFor(32u, nullptr) == 1u && PictureDevice::devicesFor(32u, "") == 1u &&
-              PictureDevice::devicesFor(10u, nullptr) == 1u,
-          "19. without the setting one device, however many processors");
-    check(PictureDevice::devicesFor(32u, "1") == 1u && PictureDevice::devicesFor(0u, nullptr) == 1u &&
-              PictureDevice::devicesFor(4u, "x") == 1u && PictureDevice::devicesFor(32u, "3") == 1u,
-          "19. one for a setting of 1, for any other setting, and where the count is not known");
+    check(PictureDevice::devicesFor(10u, nullptr) == 2u && PictureDevice::devicesFor(32u, nullptr) == 2u &&
+              PictureDevice::devicesFor(32u, "") == 2u,
+          "19. without the setting two devices from ten logical processors");
+    check(PictureDevice::devicesFor(9u, nullptr) == 1u && PictureDevice::devicesFor(4u, nullptr) == 1u &&
+              PictureDevice::devicesFor(0u, nullptr) == 1u,
+          "19. one below ten, and where the count is not known");
+    check(PictureDevice::devicesFor(32u, "1") == 1u, "19. a setting of 1 gives one device");
+    check(PictureDevice::devicesFor(32u, "x") == 2u && PictureDevice::devicesFor(32u, "3") == 2u &&
+              PictureDevice::devicesFor(4u, "3") == 1u,
+          "19. any other setting is not one: the processors decide");
 
     Game game;
     PictureDevice::Hooks hooks;

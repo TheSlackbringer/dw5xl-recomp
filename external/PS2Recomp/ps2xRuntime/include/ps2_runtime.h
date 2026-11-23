@@ -577,6 +577,10 @@ public:
     {
         return index == 0u || m_pictureGs2Ptr.load(std::memory_order_acquire) != nullptr;
     }
+    // Amendment v3.25 (M4): whether a frame's pictures are drawn on the frame's picture memory, whichever device made
+    // them (the default: one device, or two with the pictures' own renderer), rather than on the device's own memory
+    // (v3.22's parked path: two devices with PS2X_SMOOTH_OWN_RENDERER=0).
+    bool picturesByFrameMemory();
     bool syncPictureGs(bool everything, uint32_t *pages = nullptr, uint32_t *differ = nullptr);
     // Issue 049, amendment v3.25 (approved 2026-11-22), M2: at UNLOCKED the pictures of a frame are drawn on a picture
     // memory of the frame's own, two by turns (memory 0: the first picture GS, 1: the second, made on first use and

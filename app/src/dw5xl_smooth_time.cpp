@@ -230,4 +230,18 @@ namespace dw5xl::smooth
             return inTheMaking == 0;
         return sinceLastStartMs < 0.0 || sinceLastStartMs >= expectedMs / makers;
     }
+
+    int loopMakers(bool unlocked, unsigned readyDevices)
+    {
+        if (!unlocked || readyDevices < 1u)
+            return 1;
+        return static_cast<int>(readyDevices);
+    }
+
+    double loopSpacedFromMs(int makers, double lastStartMs, double expectedMs)
+    {
+        if (makers <= 1 || lastStartMs < 0.0 || expectedMs <= 0.0)
+            return -1.0;
+        return lastStartMs + expectedMs / makers;
+    }
 }

@@ -231,4 +231,12 @@ namespace dw5xl::smooth
     // done (v3.23 M3). Two: a maker free and, where a time is known, at least half the expected time since the start
     // before, so two free makers do not start two pictures of one moment (fact 23); no time known: one at a time.
     bool loopStartUnlocked(int makers, int inTheMaking, int onTheirWay, double sinceLastStartMs, double expectedMs);
+    // Amendment v3.25 (M4): the makers the loop uses: at UNLOCKED every pictures' device that is ready (devicesFor:
+    // two where the PC has the processors for them); at a fixed choice one, however many there are (v3.24's rules:
+    // one picture at a time). At least one.
+    int loopMakers(bool unlocked, unsigned readyDevices);
+    // With two makers: from when the spacing allows the next start (the start before plus half the expected making
+    // time; the start rule's own measure). Below 0 where the spacing does not apply: one maker, no start before
+    // (`lastStartMs` below 0), no time known.
+    double loopSpacedFromMs(int makers, double lastStartMs, double expectedMs);
 }

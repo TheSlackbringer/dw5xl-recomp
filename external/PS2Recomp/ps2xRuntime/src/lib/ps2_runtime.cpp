@@ -1605,6 +1605,11 @@ bool PS2Runtime::ownPicturesRenderer()
     return on;
 }
 
+bool PS2Runtime::picturesByFrameMemory()
+{
+    return ownPicturesRenderer() || pictureDeviceCount() == 1u;
+}
+
 size_t PS2Runtime::pictureDeviceCount()
 {
     pictureDevice(0u);
@@ -1628,9 +1633,12 @@ ps2x::PictureDevice &PS2Runtime::pictureDevice(size_t index)
         // Amendment v3.25 (M3): with the picture memories on the pictures' own device object (the default; DW5XL-DEBUG
         // PS2X_SMOOTH_OWN_RENDERER=0: on the game's, as before) each memory has a reading thread of its own, and the
         // game's GS thread reads only the game's packets. One device's packets go to the reader of their frame's memory.
-        const bool byMemory = count == 1u && ownPicturesRenderer();
+        // Amendment v3.25 (M4): so do both devices' (the second maker): a frame's pictures, of either, are read on its
+        // memory one after the other in the order they were started (announced). With PS2X_SMOOTH_OWN_RENDERER=0 two
+        // devices are v3.22's parked path, each with a memory and a reader of its own.
+        const bool byMemory = ownPicturesRenderer();
         const bool ownReaders = count >= 2u || byMemory;
-        const unsigned readers = count >= 2u ? count : byMemory ? 2u : 0u;
+        const unsigned readers = byMemory ? 2u : count >= 2u ? count : 0u;
         if (!ownReaders)
         {
             // Amendment v3.9: before a picture's first packet is read on the GS thread: is there a place for its
@@ -1797,7 +1805,11 @@ bool PS2Runtime::syncPictureGs(bool everything, uint32_t *pages, uint32_t *diffe
     // Amendment v3.22 (M4): the second device's picture GS, made with the first. It hands its pictures to the
     // first's hand-over, so the window takes the pictures of both from one place (and puts them in order by their
     // instants, as it does). Without that it is not made, and the second device's pictures are dropped.
-    if (!m_pictureGs2 && !m_pictureGs2Tried && pictureDeviceCount() > 1u)
+    // Amendment v3.25 (M4): only on v3.22's parked path. Where the frame's memory decides (picturesByFrameMemory), a
+    // fixed choice of FRAME RATE draws every picture on the first memory, as with one device (v3.24's rules), and the
+    // second memory gets every page when UNLOCKED takes it up again (a change of keep).
+    const bool parked = !picturesByFrameMemory();
+    if (parked && !m_pictureGs2 && !m_pictureGs2Tried && pictureDeviceCount() > 1u)
     {
         makePictureGs2();
         everything = true;
@@ -1811,7 +1823,7 @@ bool PS2Runtime::syncPictureGs(bool everything, uint32_t *pages, uint32_t *diffe
         *pages = static_cast<uint32_t>(changed.count());
     if (!m_pictureGs->copyPagesFrom(m_gs, changed))
         return false;
-    if (m_pictureGs2)
+    if (m_pictureGs2 && parked)
     {
         std::bitset<512> second = gameWritten | m_pictureGs2->takeWrittenPages();
         if (everything)

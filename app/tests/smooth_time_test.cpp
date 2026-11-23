@@ -354,6 +354,21 @@ int main()
         check(loopStartUnlocked(2, 0, 0, -1.0, 17.0), "v3.25: two makers and no start before: started at once");
         check(!loopStartUnlocked(2, 1, 1, 30.0, 0.0) && loopStartUnlocked(2, 0, 0, 30.0, 0.0),
               "v3.25: two makers, no time known yet: one in the making at a time");
+
+        // M4, the second maker: at UNLOCKED every ready pictures' device is a maker; at a fixed choice one, however
+        // many there are (v3.24's rules: one picture at a time). The loop waits for the spacing until the start
+        // before plus half the expected time, where the start rule allows the start.
+        check(loopMakers(true, 2u) == 2 && loopMakers(true, 1u) == 1, "v3.25 M4: at UNLOCKED every ready device is a maker");
+        check(loopMakers(false, 2u) == 1 && loopMakers(false, 1u) == 1,
+              "v3.25 M4: at a fixed choice one maker, however many devices (v3.24's rules)");
+        check(loopMakers(true, 0u) == 1 && loopMakers(false, 0u) == 1, "v3.25 M4: no device counted yet: one maker");
+        check(loopSpacedFromMs(2, 100.0, 17.0) == 108.5,
+              "v3.25 M4: two makers: the next start from the start before plus half the expected 17 ms");
+        check(loopSpacedFromMs(1, 100.0, 17.0) < 0.0 && loopSpacedFromMs(2, -1.0, 17.0) < 0.0 &&
+                  loopSpacedFromMs(2, 100.0, 0.0) < 0.0,
+              "v3.25 M4: no spacing with one maker, without a start before, or without a time known");
+        check(!loopStartUnlocked(2, 1, 1, 108.4 - 100.0, 17.0) && loopStartUnlocked(2, 1, 1, 108.5 - 100.0, 17.0),
+              "v3.25 M4: the spacing's wait ends where the start rule allows the start");
     }
 
     std::printf("%s (%d failed)\n", failures ? "FAIL" : "PASS", failures);

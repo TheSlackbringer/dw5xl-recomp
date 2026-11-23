@@ -119,12 +119,12 @@ namespace ps2x
         uint64_t submit(Picture picture);
         // Amendment v3.22: the pictures handed to this device whose VIF1/VU1 work has not ended (waiting or running).
         int load() const { return m_load.load(std::memory_order_acquire); }
-        // How many pictures' devices a PC gets. Amendment v3.23 (M2): one, unless `setting` (DW5XL-DEBUG
-        // PS2X_SMOOTH_DEVICES) is "2": the second device and the readers of v3.22's M3 and M4 are parked until it is
-        // decided whether pictures may end after the game's next frame end. Until v3.23 (v3.22, M3 and M4): two where
-        // `logicalProcessors` left one for each of the second device's two threads (the device and its reader)
-        // beside the game's own busy threads (kGameBusyThreads: the EE, the game's device, the GS thread, the first
-        // pictures' device and its reader, the IOP, the sound and the window); the numbers are kept for that decision.
+        // How many pictures' devices a PC gets. Amendment v3.25 (M4): as v3.22 (M3 and M4) had it, two where
+        // `logicalProcessors` leave one for each of the second device's two threads beside the game's own busy threads
+        // (kGameBusyThreads: the EE, the game's device, the GS thread, the first pictures' device and its reader, the
+        // IOP, the sound and the window; since v3.25 M3 the second thread is the second picture memory's reader), else
+        // one. `setting` (DW5XL-DEBUG PS2X_SMOOTH_DEVICES) "1" or "2" decides for a test. From v3.23 (M2) to v3.25 M3:
+        // one unless the setting was "2" (parked).
         static constexpr unsigned kGameBusyThreads = 8u, kSecondDeviceThreads = 2u;
         static unsigned devicesFor(unsigned logicalProcessors, const char *setting);
         // The device with the least work (the first of those with as little); 0 for an empty list.

@@ -256,12 +256,21 @@ struct DeviceFrame {
 dw5xl::smooth::MakingAcrossPairs &g_making = *new dw5xl::smooth::MakingAcrossPairs;
 dw5xl::smooth::PagesByTurns g_pagesByTurns;
 unsigned g_lastKeep = 1u;
-// UNLOCKED with one pictures' device: the memories by turns. (Two devices are v3.22's parked path, each with a memory
-// of its own: kept as they are.)
+// UNLOCKED: the memories by turns, for one maker or two (v3.25 M4: both makers' pictures of a frame go to its memory).
+// (Two devices with PS2X_SMOOTH_OWN_RENDERER=0 are v3.22's parked path, each with a memory of its own: kept as they are.)
 unsigned keepFor(PS2Runtime *runtime)
 {
     const bool unlocked = dw5xl::framerate::current().kind == dw5xl::framerate::Kind::Unlocked;
-    return dw5xl::smooth::keepFrames(unlocked && runtime->pictureDeviceCount() == 1u);
+    return dw5xl::smooth::keepFrames(unlocked && runtime->picturesByFrameMemory());
+}
+// Amendment v3.25 (M4): the pictures' devices the loop can hand a picture to (the second once the second memory exists).
+unsigned readyMakers(PS2Runtime *runtime)
+{
+    unsigned n = 0;
+    for (size_t i = 0, count = runtime->pictureDeviceCount(); i < count; ++i)
+        if (runtime->pictureDeviceReady(i))
+            ++n;
+    return n;
 }
 // The game's device's sum of work at the frame end before (touched in the game's device order only).
 dw5xl::smooth::GameDeviceTimes g_gameDevice;
@@ -682,8 +691,11 @@ void submitLoopPicture(PS2Runtime *runtime, const LoopPair &pair, float t, std::
         dc::report(outcome);
     };
     // Amendment v3.22 (M3): to the device with the least work (with two on their way, the free one).
+    // Amendment v3.25 (M4): at UNLOCKED (the frame's keep 2) to either maker; at a fixed choice to the first only, as
+    // with one device (v3.24's rules).
+    const bool byTurns = pair.deviceFrame && pair.deviceFrame->keep >= 2u;
     std::vector<ps2x::PictureDevice *> devices;
-    for (size_t i = 0, n = runtime->pictureDeviceCount(); i < n; ++i)
+    for (size_t i = 0, n = byTurns ? runtime->pictureDeviceCount() : 1u; i < n; ++i)
         if (runtime->pictureDeviceReady(i)) // M4: the second once its picture GS exists
             devices.push_back(&runtime->pictureDevice(i));
     devices[ps2x::PictureDevice::leastLoaded(devices)]->submit(std::move(picture));
@@ -699,11 +711,13 @@ void loopMain(PS2Runtime *runtime)
     using Clock = std::chrono::steady_clock;
     uint32_t index = 0;
     double lastMoment = -1e300;
+    double lastStartMs = -1.0;                      // v3.25 (M4): when the loop started the picture before (below 0: none)
     struct Stats {
         uint64_t pictures = 0, pairs = 0, full = 0, reached = 0, notFit = 0, told = 0, making = 0;
         // v3.23 (M4): frames whose first picture was not started (two did not fit), of those decided by the game's
         // device's time (no picture's time known); frames started by the device's time; waits for its reading.
         uint64_t firstNotFit = 0, byDevice = 0, startedByDevice = 0, waitedDevice = 0;
+        uint64_t spaced = 0;                        // v3.25 (M4): waits for the spacing of two makers' starts
         double buildMs = 0.0, tSum = 0.0;
         uint64_t lastFrame = ~0ull;
     } stats;
@@ -750,11 +764,29 @@ void loopMain(PS2Runtime *runtime)
         // after another across pairs, room for one more than the makers.
         const bool byTurns = pair->deviceFrame && pair->deviceFrame->keep >= 2u;
         if (byTurns) {
-            const int makers = 1;
+            // Amendment v3.25 (M4): every ready maker at UNLOCKED (devicesFor: two where the PC has the processors),
+            // a start at least half the expected making time after the start before (one measured time, fact 6).
+            const int makers = dw5xl::smooth::loopMakers(true, readyMakers(runtime));
             const int across = static_cast<int>(g_making.count(pair->frame, pair->deviceFrame->keep));
-            if (!dw5xl::smooth::loopStartUnlocked(makers, across, onTheirWay, -1.0, 0.0)) {
-                if (onTheirWay < dw5xl::smooth::loopOnTheirWayUnlocked(makers)) ++stats.making;
-                else ++stats.full;
+            double expected = 0.0;
+            if (makers > 1) {
+                std::lock_guard<std::mutex> guard(g_timesMutex);
+                expected = g_times.expected(pair->frame);
+            }
+            const double since = lastStartMs < 0.0 ? -1.0 : now - lastStartMs;
+            if (!dw5xl::smooth::loopStartUnlocked(makers, across, onTheirWay, since, expected)) {
+                const double spacedFrom = dw5xl::smooth::loopSpacedFromMs(makers, lastStartMs, expected);
+                if (onTheirWay >= dw5xl::smooth::loopOnTheirWayUnlocked(makers)) {
+                    ++stats.full;
+                } else if (across < makers && spacedFrom >= 0.0) {
+                    // Only the spacing holds it: woken when it allows the start (or earlier, when one ends or is done).
+                    ++stats.spaced;
+                    const double waitMs = std::clamp(spacedFrom - now, 0.05, 5.0);
+                    g_loop.wake.wait_for(lock, std::chrono::microseconds(static_cast<int64_t>(waitMs * 1000.0)));
+                    continue;
+                } else {
+                    ++stats.making;
+                }
                 g_loop.wake.wait_for(lock, std::chrono::milliseconds(5));   // woken when one ends or is done
                 continue;
             }
@@ -823,6 +855,7 @@ void loopMain(PS2Runtime *runtime)
         if (const uint64_t hide = without.started())
             dc::announceOwnPlace(hide, 0.0, false);
         lastMoment = moment;
+        lastStartMs = now;
         lock.unlock();
         const auto t0 = Clock::now();
         std::vector<uint8_t> body;
@@ -845,7 +878,8 @@ void loopMain(PS2Runtime *runtime)
                          "without an end heard of; not started for want of time %llu times (v3.21), frames shown with "
                          "their own picture %llu; waited for the picture before %llu times (v3.23); frames without a "
                          "first picture because two did not fit %llu, %llu of them by the game's device's time; frames "
-                         "started by the game's device's time %llu; waited for its reading %llu times (v3.23 M4)\n",
+                         "started by the game's device's time %llu; waited for its reading %llu times (v3.23 M4); "
+                         "waited for the spacing of two makers %llu times (v3.25 M4)\n",
                          static_cast<unsigned long long>(stats.pictures), static_cast<unsigned long long>(stats.pairs),
                          n / static_cast<double>(std::max<uint64_t>(stats.pairs, 1u)), stats.tSum / n, stats.buildMs / n,
                          static_cast<unsigned long long>(stats.full), static_cast<unsigned long long>(stats.reached),
@@ -853,7 +887,8 @@ void loopMain(PS2Runtime *runtime)
                          static_cast<unsigned long long>(stats.told), static_cast<unsigned long long>(stats.making),
                          static_cast<unsigned long long>(stats.firstNotFit), static_cast<unsigned long long>(stats.byDevice),
                          static_cast<unsigned long long>(stats.startedByDevice),
-                         static_cast<unsigned long long>(stats.waitedDevice));
+                         static_cast<unsigned long long>(stats.waitedDevice),
+                         static_cast<unsigned long long>(stats.spaced));
             lostSeen = lost;
             const uint64_t last = stats.lastFrame;
             stats = Stats{};
