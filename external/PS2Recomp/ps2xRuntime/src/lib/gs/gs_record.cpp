@@ -374,8 +374,19 @@ std::unique_ptr<GSRasterBackend> makeGsRecordingBackend(std::unique_ptr<GSRaster
     return std::make_unique<RecordingBackend>(std::move(inner), file, fromTick, toTick);
 }
 
+namespace
+{
+    std::atomic<uint64_t> s_backendsMade{0}; // issue 049 v3.25.1 (L1)
+}
+
+uint64_t gsRasterBackendsMade()
+{
+    return s_backendsMade.load(std::memory_order_relaxed);
+}
+
 std::unique_ptr<GSRasterBackend> makeGsRasterBackend()
 {
+    s_backendsMade.fetch_add(1u, std::memory_order_relaxed);
     std::unique_ptr<GSRasterBackend> backend;
     const char *choice = std::getenv("PS2X_GS_BACKEND");
     const bool cpu = choice && std::strcmp(choice, "cpu") == 0;

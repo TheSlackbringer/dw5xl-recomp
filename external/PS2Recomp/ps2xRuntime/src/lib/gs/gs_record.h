@@ -19,6 +19,8 @@
 // is canonical (gs_record_format.h): identical GS work gives identical bytes.
 
 std::unique_ptr<GSRasterBackend> makeGsRasterBackend();
+// DW5XL-TEST issue 049, amendment v3.25.1 (criterion L1): how many renderers makeGsRasterBackend has made so far.
+uint64_t gsRasterBackendsMade();
 
 // DW5XL-TEST: building blocks for the offline replay tools.
 // A backend that accepts every call and draws nothing.

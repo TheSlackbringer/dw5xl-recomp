@@ -140,6 +140,27 @@ void GS::init(uint8_t *vram, uint32_t vramSize, GSRegisters *privRegs)
     reset();
 }
 
+GS::GS(NoRenderer)
+{
+    reset();
+}
+
+std::unique_ptr<GS> GS::makePictureMemory(GS &first, uint8_t *vram, uint32_t vramSize, GSRegisters *privRegs,
+                                          bool picturesDevice)
+{
+    // Amendment v3.25.1: no renderer of its own (GS() would build one, with its own Vulkan instance and device and a
+    // read of the shader store, only to have initAsSecondMemory replace it).
+    std::unique_ptr<GS> picture(new GS(NoRenderer{}));
+    if (!picture->initAsSecondMemory(first, vram, vramSize, privRegs, picturesDevice))
+        return nullptr;
+    return picture;
+}
+
+uint64_t GS::renderersMade()
+{
+    return gsRasterBackendsMade();
+}
+
 bool GS::initAsSecondMemory(GS &first, uint8_t *vram, uint32_t vramSize, GSRegisters *privRegs, bool picturesDevice)
 {
     std::unique_ptr<GSRasterBackend> backend;

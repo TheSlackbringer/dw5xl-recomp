@@ -582,6 +582,10 @@ public:
     // (v3.22's parked path: two devices with PS2X_SMOOTH_OWN_RENDERER=0).
     bool picturesByFrameMemory();
     bool syncPictureGs(bool everything, uint32_t *pages = nullptr, uint32_t *differ = nullptr);
+    // Amendment v3.25.1: the second picture memory (GS side, in stream order), made at a frame start (the first at
+    // which FRAME RATE is UNLOCKED), not at a battle frame's page copy; the first is made before it if it is not yet.
+    // False when it cannot be made.
+    bool makeSecondPictureMemory();
     // Issue 049, amendment v3.25 (approved 2026-11-22), M2: at UNLOCKED the pictures of a frame are drawn on a picture
     // memory of the frame's own, two by turns (memory 0: the first picture GS, 1: the second, made on first use and
     // handing its pictures to the first's hand-over). syncPictureGsFor (GS side, in stream order, at the frame's

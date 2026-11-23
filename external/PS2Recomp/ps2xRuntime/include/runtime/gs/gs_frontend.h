@@ -134,6 +134,12 @@ public:
     // (GSRasterBackend::MakePicturesMemory) instead of the first memory's.
     bool initAsSecondMemory(GS &first, uint8_t *vram, uint32_t vramSize, struct GSRegisters *privRegs,
                             bool picturesDevice = false);
+    // Issue 049, amendment v3.25.1: a picture memory of `first`'s renderer, made as initAsSecondMemory makes it;
+    // nullptr when the renderer has no such memory. It must be destroyed before `first`.
+    static std::unique_ptr<GS> makePictureMemory(GS &first, uint8_t *vram, uint32_t vramSize,
+                                                 struct GSRegisters *privRegs, bool picturesDevice);
+    // DW5XL-TEST (amendment v3.25.1, criterion L1): how many renderers have been made in this program so far.
+    static uint64_t renderersMade();
     // GS side, in stream order: the given pages of `source`, its palette, its registers and its read bookkeeping as
     // they are after everything it was sent so far, copied into this GS (on the graphics card).
     bool copyPagesFrom(GS &source, const std::bitset<512> &pages);
@@ -227,6 +233,10 @@ public:
     uint32_t GetResolutionScale() const { return getResolutionScale(); }
 
 private:
+    // Issue 049, amendment v3.25.1: a GS made with no renderer of its own (a picture memory: initAsSecondMemory gives
+    // it its memory at once). GS() builds a whole renderer, which a picture memory would only throw away.
+    struct NoRenderer {};
+    explicit GS(NoRenderer);
     void snapshotVRAM();
     void writeRegisterUnlocked(uint8_t regAddr, uint64_t value);
     void writeRegisterPacked(uint8_t regDesc, uint64_t lo, uint64_t hi);

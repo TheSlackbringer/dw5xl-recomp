@@ -1790,12 +1790,17 @@ bool PS2Runtime::syncPictureGs(bool everything, uint32_t *pages, uint32_t *diffe
 {
     if (!m_pictureGs)
     {
-        auto picture = std::make_unique<GS>();
+        const auto t0 = std::chrono::steady_clock::now();
         m_pictureVram.assign(PS2_GS_VRAM_SIZE, 0u);
         // The privileged registers are the game's (read only: a picture is read with the game's display settings).
-        if (!picture->initAsSecondMemory(m_gs, m_pictureVram.data(), static_cast<uint32_t>(m_pictureVram.size()),
-                                         &m_memory.gs(), ownPicturesRenderer()))
+        std::unique_ptr<GS> picture = GS::makePictureMemory(m_gs, m_pictureVram.data(),
+                                                            static_cast<uint32_t>(m_pictureVram.size()), &m_memory.gs(),
+                                                            ownPicturesRenderer());
+        if (!picture)
             return false;
+        // Amendment v3.25.1, step 3: how long the making took (the pictures' device object included, the first time).
+        std::fprintf(stderr, "[smooth] a picture memory made in %.1f ms (the first)\n",
+                     std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
         std::lock_guard<std::mutex> lock(m_pictureReadSubmittedMutex);
         picture->setPictureReadSubmitted(m_pictureReadSubmitted);
         m_pictureGs = std::move(picture);
@@ -1860,21 +1865,33 @@ bool PS2Runtime::makePictureGs2()
     if (m_pictureGs2Tried || !m_pictureGs)
         return false;
     m_pictureGs2Tried = true;
-    auto picture = std::make_unique<GS>();
+    const auto t0 = std::chrono::steady_clock::now();
     m_pictureVram2.assign(PS2_GS_VRAM_SIZE, 0u);
-    if (picture->initAsSecondMemory(m_gs, m_pictureVram2.data(), static_cast<uint32_t>(m_pictureVram2.size()),
-                                    &m_memory.gs(), ownPicturesRenderer()) &&
-        picture->sharePictureHandoverWith(*m_pictureGs))
+    std::unique_ptr<GS> picture = GS::makePictureMemory(m_gs, m_pictureVram2.data(),
+                                                        static_cast<uint32_t>(m_pictureVram2.size()), &m_memory.gs(),
+                                                        ownPicturesRenderer());
+    if (picture && picture->sharePictureHandoverWith(*m_pictureGs))
     {
         std::lock_guard<std::mutex> lock(m_pictureReadSubmittedMutex);
         picture->setPictureReadSubmitted(m_pictureReadSubmitted);
         m_pictureGs2 = std::move(picture);
         m_pictureGs2Ptr.store(m_pictureGs2.get(), std::memory_order_release);
         std::fprintf(stderr, "[smooth] a second picture GS (v3.25: the memories by turns; v3.22: the second device's)\n");
+        // Amendment v3.25.1, step 3: how long the making took.
+        std::fprintf(stderr, "[smooth] a picture memory made in %.1f ms (the second)\n",
+                     std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
         return true;
     }
     std::fprintf(stderr, "[smooth] no second picture GS: the pictures meant for it are dropped\n");
     return false;
+}
+
+// Amendment v3.25.1: the second picture memory made at a frame start (GS side), the first before it if need be.
+bool PS2Runtime::makeSecondPictureMemory()
+{
+    if (!m_pictureGs && !syncPictureGs(true))
+        return false;
+    return makePictureGs2();
 }
 
 bool PS2Runtime::syncPictureGsFor(uint64_t frame, unsigned memory, const PictureGsChoose &choose, uint32_t *pages,

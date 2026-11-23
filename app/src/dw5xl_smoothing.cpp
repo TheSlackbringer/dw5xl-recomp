@@ -1643,6 +1643,15 @@ void sendN(uint8_t *ram, R5900Context *ctx, PS2Runtime *runtime)
             gs2Made = true;
             ps2x::device::submitGsSideCall(runtime->memory(), [runtime] { runtime->syncPictureGs(true); });
         }
+        // Amendment v3.25.1: so is the second picture memory (UNLOCKED keeps two frames' pictures, v3.25 M2), at the
+        // first frame start at which FRAME RATE is UNLOCKED (the run's start, or the first after a change to it in PC
+        // SETTINGS), after the first; not at a battle frame's page copy, where its making held the game about half a
+        // second. Where the frame's memory does not decide (v3.22's parked path) it is made as before.
+        static bool secondMade = false;
+        if (!secondMade && keepFor(runtime) >= 2u) {
+            secondMade = true;
+            ps2x::device::submitGsSideCall(runtime->memory(), [runtime] { runtime->makeSecondPictureMemory(); });
+        }
     }
     originalSendN(ram, ctx, runtime);
 }

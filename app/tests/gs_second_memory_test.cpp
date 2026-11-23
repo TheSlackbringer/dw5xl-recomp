@@ -9,11 +9,14 @@
 //      stay as they were, byte for byte;
 //   4. the first memory's second buffer is drawn anew; only the pages that changed on either side are copied: the
 //      second memory and its picture equal the first's again;
-//   5. the two are used in turn many times (draws, flushes, reads): nothing hangs.
+//   5. the two are used in turn many times (draws, flushes, reads): nothing hangs;
+//   6. (amendment v3.25.1, L1) a picture memory made the runtime's way makes no renderer of its own.
 // It prints what a copy takes (all pages, and the pages of two buffers).
 // What it does not prove: the picture read here comes from the single-rate copy; the reference and sample copies of
 // a page are proved by game pictures at 4x (notes, issue 049).
 // Exit code 77: no Vulkan device (skipped).
+#include "ps2_runtime.h"
+#include "runtime/gs/gs_frontend.h"
 #include "runtime/gs/gs_vulkan_backend.h"
 #include "test_one_program.h"
 
@@ -201,6 +204,51 @@ void run(uint32_t scale)
     check(alive, "the two memories are used in turn without a hang", scale);
     other.reset(); // the second memory goes before the first
 }
+
+// 6. Issue 049, amendment v3.25.1 (criterion L1): a picture memory made the runtime's way (GS::makePictureMemory, on
+// the pictures' device object and on the game's) makes no renderer of its own: the count of renderers made stays as it
+// was (before v3.25.1 a whole renderer was built and thrown away for each). After a copy of every page its memory
+// equals the game's.
+void pictureMemoryWithoutRenderer()
+{
+    std::vector<uint8_t> gameVram(4u << 20), pictureVram(4u << 20, 0u);
+    uint32_t seed = 0x13579BDFu;
+    for (uint8_t &b : gameVram)
+    {
+        seed = seed * 1664525u + 1013904223u;
+        b = static_cast<uint8_t>(seed >> 24);
+    }
+    GSRegisters priv{};
+    GS game;
+    game.init(gameVram.data(), static_cast<uint32_t>(gameVram.size()), &priv);
+    for (const bool picturesDevice : {true, false})
+    {
+        const char *where = picturesDevice ? "on the pictures' device object" : "on the game's device object";
+        std::fill(pictureVram.begin(), pictureVram.end(), uint8_t{0});
+        const uint64_t before = GS::renderersMade();
+        std::unique_ptr<GS> picture = GS::makePictureMemory(game, pictureVram.data(),
+                                                            static_cast<uint32_t>(pictureVram.size()), &priv,
+                                                            picturesDevice);
+        const uint64_t made = GS::renderersMade() - before;
+        std::printf("      a picture memory %s: %llu renderer(s) made for it\n", where,
+                    static_cast<unsigned long long>(made));
+        check(picture != nullptr, picturesDevice ? "L1: a picture memory is made on the pictures' device object"
+                                                 : "L1: a picture memory is made on the game's device object", 1u);
+        check(made == 0u, picturesDevice ? "L1: making it on the pictures' device object makes no renderer"
+                                         : "L1: making it on the game's device object makes no renderer", 1u);
+        if (picture)
+        {
+            std::bitset<512> all;
+            all.set();
+            std::vector<uint8_t> a, b;
+            const bool copied = picture->copyPagesFrom(game, all);
+            game.snapshotVram(a);
+            picture->snapshotVram(b);
+            check(copied && !a.empty() && a == b, "L1: after a copy of every page it equals the game's memory", 1u);
+        }
+        picture.reset(); // a picture memory goes before the game's
+    }
+}
 } // namespace
 
 int DW5XL_TEST_MAIN(gs_second_memory)()
@@ -218,6 +266,7 @@ int DW5XL_TEST_MAIN(gs_second_memory)()
     {
         run(1u);
         run(4u);
+        pictureMemoryWithoutRenderer();
     }
     catch (const std::exception &error)
     {
