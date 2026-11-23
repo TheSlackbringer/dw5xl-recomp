@@ -84,6 +84,9 @@ public:
     };
     using SideProcessFn = std::function<void(GifPathId, const uint8_t *, uint32_t)>;
     void setSideProcessFn(SideProcessFn fn); // before the first batch
+    // Issue 049, amendment v3.25 (M2): inside the side process, start and cut functions, the group (the picture's frame)
+    // of the batch being read, so a frame's packets go to the picture memory of that frame.
+    uint64_t currentSideGroup() const { return m_sideReadingGroup.load(std::memory_order_relaxed); }
     // Any thread (one producer). False: the batch's group was dropped already; `then` is not called.
     bool submitSide(std::shared_ptr<SideBatch> batch);
     // Issue 049, amendment v3.9: asked on the GS side right before the first packet of a unit would be read (only
@@ -148,6 +151,7 @@ private:
     // The side stream (issue 049 v3.7). Under m_workerMutex, except m_sideCurrent, m_sideAt and the open unit while
     // m_sideRunning is set: they are then the GS worker's alone (runSide).
     SideProcessFn m_sideProcessFn;
+    std::atomic<uint64_t> m_sideReadingGroup{0};  // v3.25: currentSideGroup()
     SideStartFn m_sideStartFn;
     uint64_t m_sideAskedUnit = 0;                    // the unit asked about last (the GS worker's alone)
     std::atomic<uint64_t> m_sideRefusedUnit{0};      // the unit refused last: its batches are dropped and refused

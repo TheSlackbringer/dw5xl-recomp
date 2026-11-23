@@ -593,7 +593,7 @@ if(DW5XL_BUILD_TESTS)
     add_executable(dw5xl_gs_renderer_tests tests/gs_renderer_tests_main.cpp
         tests/gs_picture_reads_test.cpp tests/gs_window_support_test.cpp tests/gs_second_memory_test.cpp
         tests/gs_turns_test.cpp tests/gs_picture_sync_test.cpp tests/gs_picture_handover_test.cpp
-        tests/gs_game_window_test.cpp tests/gs_shader_store_device_test.cpp)
+        tests/gs_game_window_test.cpp tests/gs_shader_store_device_test.cpp tests/gs_pictures_device_test.cpp)
     target_compile_definitions(dw5xl_gs_renderer_tests PRIVATE DW5XL_ONE_TEST_PROGRAM)
     # parallel-gs: the hand-over test is a stand-in presenter with a device object of its own (the library's headers).
     target_link_libraries(dw5xl_gs_renderer_tests PRIVATE ps2_runtime parallel-gs)
@@ -609,6 +609,9 @@ if(DW5XL_BUILD_TESTS)
     add_test(NAME gs_window_support COMMAND dw5xl_gs_renderer_tests gs_window_support)
     # DW5XL-TEST issue 049 (fact-finding): a second GS memory on the same Vulkan device (skipped without a device).
     add_test(NAME gs_second_memory COMMAND dw5xl_gs_renderer_tests gs_second_memory)
+    # DW5XL-TEST issue 049 v3.25 (M3): the pictures' GS memories on a device object of their own; pages copied into
+    # them across the two device objects (skipped without a Vulkan device).
+    add_test(NAME gs_pictures_device COMMAND dw5xl_gs_renderer_tests gs_pictures_device)
     # DW5XL-TEST issue 049 v3.7 (P2.6b-3): the two GS memories draw in turns and neither's work ends at a turn
     # (skipped without a Vulkan device).
     add_test(NAME gs_turns COMMAND dw5xl_gs_renderer_tests gs_turns)

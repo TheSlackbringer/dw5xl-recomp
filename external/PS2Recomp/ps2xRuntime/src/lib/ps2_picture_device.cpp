@@ -158,10 +158,12 @@ namespace ps2x
         std::shared_ptr<Start> start;
         {
             std::lock_guard<std::mutex> lock(m_mutex);
-            // The starts of earlier frames are over; one that no running picture holds is used again.
+            // The starts of frames given up from here on are over (v3.25: those `keep` frames before this one); one
+            // that no running picture holds is used again.
+            const unsigned keep = m_keep.load(std::memory_order_acquire);
             for (auto it = m_starts.begin(); it != m_starts.end();)
             {
-                if ((*it)->frame < frame)
+                if ((*it)->frame + keep <= frame)
                 {
                     if (it->use_count() == 1 && m_spare.size() < 4u)
                         m_spare.push_back(std::move(*it));
@@ -207,8 +209,13 @@ namespace ps2x
 
     void PictureDevice::open(uint64_t frame, const std::function<void()> &prepare)
     {
+        // v3.25: with two frames kept, the frame before stays readable when it was opened itself (its memory holds its
+        // pages); a frame never opened is dropped, as every earlier frame is with one frame kept.
+        const unsigned keep = m_keep.load(std::memory_order_acquire);
+        const uint64_t dropFrom = keep >= 2u && frame >= 1u && m_opened + 1u == frame ? frame - (keep - 1u) : frame;
+        m_opened = frame;
         if (m_hooks.dropBefore)
-            m_hooks.dropBefore(frame);
+            m_hooks.dropBefore(dropFrom);
         if (prepare)
             prepare();
         if (m_hooks.allow)

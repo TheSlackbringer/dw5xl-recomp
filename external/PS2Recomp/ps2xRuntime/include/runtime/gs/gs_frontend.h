@@ -130,7 +130,10 @@ public:
     // Issue 049 (fact-finding 2026-11-11): this GS as a second memory of `first`'s renderer, on the same graphics
     // device: registers and VRAM of its own, for extra pictures drawn apart from the game's GS. False when the
     // renderer has no second memory. It must be destroyed before `first`.
-    bool initAsSecondMemory(GS &first, uint8_t *vram, uint32_t vramSize, struct GSRegisters *privRegs);
+    // Issue 049, amendment v3.25 (M3): `picturesDevice`: on the pictures' own device object of the renderer
+    // (GSRasterBackend::MakePicturesMemory) instead of the first memory's.
+    bool initAsSecondMemory(GS &first, uint8_t *vram, uint32_t vramSize, struct GSRegisters *privRegs,
+                            bool picturesDevice = false);
     // GS side, in stream order: the given pages of `source`, its palette, its registers and its read bookkeeping as
     // they are after everything it was sent so far, copied into this GS (on the graphics card).
     bool copyPagesFrom(GS &source, const std::bitset<512> &pages);

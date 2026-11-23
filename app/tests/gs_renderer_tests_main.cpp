@@ -12,6 +12,7 @@ int dw5xl_test_main_gs_picture_sync();
 int dw5xl_test_main_gs_picture_handover();
 int dw5xl_test_main_gs_game_window();
 int dw5xl_test_main_gs_shader_store();
+int dw5xl_test_main_gs_pictures_device();
 
 int main(int argc, char **argv)
 {
@@ -28,6 +29,7 @@ int main(int argc, char **argv)
         {"gs_picture_handover", dw5xl_test_main_gs_picture_handover},
         {"gs_game_window", dw5xl_test_main_gs_game_window},
         {"gs_shader_store", dw5xl_test_main_gs_shader_store},
+        {"gs_pictures_device", dw5xl_test_main_gs_pictures_device},
     };
     if (argc == 2)
         for (const auto &test : tests)

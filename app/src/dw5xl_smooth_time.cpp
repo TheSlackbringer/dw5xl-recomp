@@ -172,4 +172,62 @@ namespace dw5xl::smooth
         m_told = true;
         return m_field;
     }
+
+    // ---- Amendment v3.25 (approved 2026-11-22) ----
+    unsigned keepFrames(bool unlocked) { return unlocked ? 2u : 1u; }
+
+    PagesByTurns::Pages PagesByTurns::atFrameEnd(uint64_t frame, const Pages &gameWritten, const Pages &memoryWritten)
+    {
+        const unsigned memory = pictureMemoryFor(frame);
+        const bool next = m_have && frame == m_lastFrame + 1u;
+        const bool twoBefore = frame >= 2u && m_copied[memory] == frame - 2u;
+        Pages out;
+        if (next && twoBefore)
+            out = m_lastGame | gameWritten | memoryWritten;
+        else
+            out.set();
+        m_have = true;
+        m_lastFrame = frame;
+        m_lastGame = gameWritten;
+        m_copied[memory] = frame;
+        return out;
+    }
+
+    void MakingAcrossPairs::started(uint64_t frame)
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        ++m_byFrame[frame];
+        // Frames long given up are forgotten (their ends may never come).
+        while (!m_byFrame.empty() && m_byFrame.begin()->first + 8u < frame)
+            m_byFrame.erase(m_byFrame.begin());
+    }
+
+    void MakingAcrossPairs::ended(uint64_t frame)
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        auto it = m_byFrame.find(frame);
+        if (it == m_byFrame.end())
+            return;
+        if (--it->second <= 0)
+            m_byFrame.erase(it);
+    }
+
+    unsigned MakingAcrossPairs::count(uint64_t newestFrame, unsigned keep) const
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        unsigned n = 0;
+        for (const auto &[frame, making] : m_byFrame)
+            if (frame + keep > newestFrame && making > 0)
+                n += static_cast<unsigned>(making);
+        return n;
+    }
+
+    bool loopStartUnlocked(int makers, int inTheMaking, int onTheirWay, double sinceLastStartMs, double expectedMs)
+    {
+        if (onTheirWay >= loopOnTheirWayUnlocked(makers) || inTheMaking >= makers)
+            return false;
+        if (makers <= 1 || expectedMs <= 0.0)
+            return inTheMaking == 0;
+        return sinceLastStartMs < 0.0 || sinceLastStartMs >= expectedMs / makers;
+    }
 }

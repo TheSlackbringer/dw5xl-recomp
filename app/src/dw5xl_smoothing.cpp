@@ -247,7 +247,22 @@ struct DeviceFrame {
     // loop reads `gameMs` once `gameRead` is set; dw5xl::smooth::kNoTime: none known (the first frame after a break).
     double gameMs = dw5xl::smooth::kNoTime;
     std::atomic<bool> gameRead{false};
+    // Amendment v3.25 (approved 2026-11-22), M2: for how many frames this frame's pictures are kept (keepFrames: 2 at
+    // UNLOCKED, where they are drawn on a picture memory of the frame's own by turns; 1 at every fixed choice).
+    unsigned keep = 1u;
 };
+// Amendment v3.25 (M2): the pictures in the making across pairs (the loop at UNLOCKED), the pages for the memories by
+// turns (the GS side only), and the keep of the frame end before (a change: every page with the next copy).
+dw5xl::smooth::MakingAcrossPairs &g_making = *new dw5xl::smooth::MakingAcrossPairs;
+dw5xl::smooth::PagesByTurns g_pagesByTurns;
+unsigned g_lastKeep = 1u;
+// UNLOCKED with one pictures' device: the memories by turns. (Two devices are v3.22's parked path, each with a memory
+// of its own: kept as they are.)
+unsigned keepFor(PS2Runtime *runtime)
+{
+    const bool unlocked = dw5xl::framerate::current().kind == dw5xl::framerate::Kind::Unlocked;
+    return dw5xl::smooth::keepFrames(unlocked && runtime->pictureDeviceCount() == 1u);
+}
 // The game's device's sum of work at the frame end before (touched in the game's device order only).
 dw5xl::smooth::GameDeviceTimes g_gameDevice;
 ps2x::GifStreamHash g_tapHash;                      // the game's device's PATH1/PATH2 packets of one list (device order)
@@ -639,9 +654,11 @@ void submitLoopPicture(PS2Runtime *runtime, const LoopPair &pair, float t, std::
     picture.body = std::move(body);
     picture.tail = pair.deflicker;
     making->fetch_add(1, std::memory_order_acq_rel);
+    g_making.started(pair.frame);                   // v3.25 (M2): across pairs
     picture.done = [runtime, shared = pair.deviceFrame, tag, frame = pair.frame, startMs, making](const ps2x::PictureDevice::Result &result) {
         // Amendment v3.23 (M3): the picture is done; the loop may start the next one (woken as setLoopWake wakes it).
         making->fetch_sub(1, std::memory_order_acq_rel);
+        g_making.ended(frame);
         { std::lock_guard<std::mutex> lock(g_loop.mutex); }
         g_loop.wake.notify_one();
         if (result.drawn) {
@@ -649,7 +666,9 @@ void submitLoopPicture(PS2Runtime *runtime, const LoopPair &pair, float t, std::
             std::lock_guard<std::mutex> guard(g_timesMutex);
             g_times.add(frame, dc::nowMs() - startMs);
         }
-        if (result.drawn && runtime->pictureGs(result.device).submitPictureRead(shared->captured, tag))
+        // Amendment v3.25 (M2): read on the memory the frame was opened on (by turns at UNLOCKED).
+        GS *memory = runtime->pictureGsForFrame(frame, result.device);
+        if (result.drawn && memory && memory->submitPictureRead(shared->captured, tag))
             return;
         // Given up or dropped (the next frame's turn came first), or cut off at its read: it ends here.
         dc::Timed timed;
@@ -727,13 +746,27 @@ void loopMain(PS2Runtime *runtime)
         const int onTheirWay = dc::loopOnTheirWay(now, &lost, &notHanded);
         // Amendment v3.23 (M3): one picture after another: none is started while one of this pair is in the making.
         const std::shared_ptr<std::atomic<int>> making = inTheMaking.of(pair->frame);
-        const int stillMaking = making->load(std::memory_order_acquire);
-        const bool number = !queued && dc::loopStep() > 0.0;
-        if (!dw5xl::smooth::loopRoom(onTheirWay, notHanded, number, stillMaking)) {
-            if (dw5xl::smooth::loopRoom(onTheirWay, notHanded, number, 0)) ++stats.making;   // only the making held it
-            else ++stats.full;
-            g_loop.wake.wait_for(lock, std::chrono::milliseconds(5));   // woken when one ends or is done
-            continue;
+        // Amendment v3.25 (M2): at UNLOCKED (the pair's keep 2) a picture may run past the next frame end: one picture
+        // after another across pairs, room for one more than the makers.
+        const bool byTurns = pair->deviceFrame && pair->deviceFrame->keep >= 2u;
+        if (byTurns) {
+            const int makers = 1;
+            const int across = static_cast<int>(g_making.count(pair->frame, pair->deviceFrame->keep));
+            if (!dw5xl::smooth::loopStartUnlocked(makers, across, onTheirWay, -1.0, 0.0)) {
+                if (onTheirWay < dw5xl::smooth::loopOnTheirWayUnlocked(makers)) ++stats.making;
+                else ++stats.full;
+                g_loop.wake.wait_for(lock, std::chrono::milliseconds(5));   // woken when one ends or is done
+                continue;
+            }
+        } else {
+            const int stillMaking = making->load(std::memory_order_acquire);
+            const bool number = !queued && dc::loopStep() > 0.0;
+            if (!dw5xl::smooth::loopRoom(onTheirWay, notHanded, number, stillMaking)) {
+                if (dw5xl::smooth::loopRoom(onTheirWay, notHanded, number, 0)) ++stats.making;   // only the making held it
+                else ++stats.full;
+                g_loop.wake.wait_for(lock, std::chrono::milliseconds(5));   // woken when one ends or is done
+                continue;
+            }
         }
         const double t = dw5xl::smooth::loopT(now, pair->endMs, pair->fieldMs);
         const double moment = pair->beforeInstantMs + t * (pair->instantMs - pair->beforeInstantMs);
@@ -743,7 +776,8 @@ void loopMain(PS2Runtime *runtime)
             continue;
         }
         // Amendment v3.23 (M4): a frame that was told to show its own picture gets no in-between picture afterwards.
-        if (without.told()) {
+        // (v3.25: at UNLOCKED nothing is told within a pair: a pair without a picture is told at the next one.)
+        if (!byTurns && without.told()) {
             g_loop.wake.wait_for(lock, std::chrono::milliseconds(2));   // woken by the next pair
             continue;
         }
@@ -760,8 +794,9 @@ void loopMain(PS2Runtime *runtime)
         const bool deviceRead = pair->deviceFrame && pair->deviceFrame->gameRead.load(std::memory_order_acquire);
         const double device = deviceRead ? pair->deviceFrame->gameMs : dw5xl::smooth::kNoTime;
         const bool first = !without.anyStarted();
-        const dw5xl::smooth::Start start =
-            dw5xl::smooth::loopStart(now, pair->endMs + pair->fieldMs, pictures, deviceRead, device, first);
+        // Amendment v3.25 (M2): at UNLOCKED no picture has to end before the frame's turn: started.
+        const dw5xl::smooth::Start start = byTurns ? dw5xl::smooth::Start::Yes
+            : dw5xl::smooth::loopStart(now, pair->endMs + pair->fieldMs, pictures, deviceRead, device, first);
         if (start == dw5xl::smooth::Start::Wait) {
             ++stats.waitedDevice;
             g_loop.wake.wait_for(lock, std::chrono::milliseconds(1));   // woken when the game's device is read
@@ -990,14 +1025,29 @@ void makePictures(uint8_t *ram, PS2Runtime *runtime, uint32_t list, bool tte, co
             // All pages when the frames did not follow one another (another scene in between) or the game's
             // clock broke (a state load, the MENU with a change of settings; g_clock). The GS says "all pages"
             // itself after a load or a change of scale (GS::takeWrittenPages); this does not rely on it.
-            const bool everything = g_gs2LastFrame + 1u != g_newFrames || g_clock.allPages;
+            // Amendment v3.25 (M2): at UNLOCKED the frame's pictures are kept for two frames, on the memory of the
+            // frame's parity; a change of keep gives every page with the next copy.
+            const unsigned keep = keepFor(runtime);
+            const bool everything = g_gs2LastFrame + 1u != g_newFrames || g_clock.allPages || keep != g_lastKeep;
             g_clock.allPages = false;
             g_gs2LastFrame = g_newFrames;
-            std::function<void()> copyPages = [runtime, everything, frameField] {
+            g_lastKeep = keep;
+            const uint64_t copyFrame = g_newFrames;
+            std::function<void()> copyPages = [runtime, everything, frameField, keep, copyFrame] {
                 const auto t0 = Clock::now();
                 uint32_t pages = 0, differ = 0;
                 const bool check = g_gs2Check != 0u && (g_gs2Stats.syncs + 1u) % g_gs2Check == 0u;
-                const bool ok = runtime->syncPictureGs(everything, &pages, check ? &differ : nullptr);
+                bool ok = false;
+                if (keep >= 2u) {
+                    if (everything) g_pagesByTurns.reset();
+                    ok = runtime->syncPictureGsFor(copyFrame, dw5xl::smooth::pictureMemoryFor(copyFrame),
+                        [copyFrame](const PS2Runtime::PictureGsPages &game, const PS2Runtime::PictureGsPages &own) {
+                            return g_pagesByTurns.atFrameEnd(copyFrame, game, own);
+                        }, &pages, check ? &differ : nullptr);
+                } else {
+                    if (everything) g_pagesByTurns.reset();
+                    ok = runtime->syncPictureGs(everything, &pages, check ? &differ : nullptr);
+                }
                 const double ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
                 Gs2 &s = g_gs2Stats;
                 if (!ok) ++s.refused;
@@ -1027,6 +1077,10 @@ void makePictures(uint8_t *ram, PS2Runtime *runtime, uint32_t list, bool tte, co
             // work begins). From there, in the game's GS stream: the page copy, after which the GS side reads this
             // frame's packets.
             deviceFrame = std::make_shared<DeviceFrame>();
+            deviceFrame->keep = keep;
+            // Amendment v3.25 (M3): the frame's memory, noted before any of its pictures is handed over (their
+            // packets go to that memory's reader).
+            runtime->notePictureFrameMemory(g_newFrames, keep >= 2u ? dw5xl::smooth::pictureMemoryFor(g_newFrames) : 0u);
             const uint64_t frame = g_newFrames;
             auto job = [runtime, frame, frameField, shared = deviceFrame, copyPages] {
                 // Amendment v3.23 (M4): the game's device has done everything sent before this frame's end: its work
@@ -1038,8 +1092,11 @@ void makePictures(uint8_t *ram, PS2Runtime *runtime, uint32_t list, bool tte, co
                 g_loop.wake.notify_one();
                 shared->captured = runtime->gs().captureFieldScanoutRequest(frameField + 1u);
                 // Amendment v3.22 (M3): every pictures' device starts this frame's pictures from the same copy.
-                for (size_t i = 0, n = runtime->pictureDeviceCount(); i < n; ++i)
+                // Amendment v3.25 (M2): and keeps them for the frame's keep (set before its start is taken).
+                for (size_t i = 0, n = runtime->pictureDeviceCount(); i < n; ++i) {
+                    runtime->pictureDevice(i).setKeepFrames(shared->keep);
                     runtime->pictureDevice(i).takeStart(frame, runtime->memory().m_vif1, runtime->vu1());
+                }
                 runtime->gifArbiter().submitCall([runtime, frame, copyPages] {
                     runtime->pictureDevice().open(frame, copyPages);
                 });
@@ -1076,7 +1133,8 @@ void makePictures(uint8_t *ram, PS2Runtime *runtime, uint32_t list, bool tte, co
             if (!read) return;
             // Amendment v3.9: the read is refused when the three reads before it are unfinished on the graphics
             // card (nothing waits for the card on a picture's behalf): the picture is cut off, as below.
-            if (result.drawn && runtime->pictureGs(result.device).submitPictureRead(shared->captured, tag))
+            GS *memory = runtime->pictureGsForFrame(frame, result.device);   // v3.25 (M2)
+            if (result.drawn && memory && memory->submitPictureRead(shared->captured, tag))
                 return;
             // Given up or dropped (the next frame's end or its page copy came first), cut off before its
             // drawing or at its read (no place for its read), or not started because its place had passed

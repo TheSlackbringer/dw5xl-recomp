@@ -25,6 +25,7 @@
 #include "ps2_iop_host.h"
 #include "ps2x/iop/iop_subsystem.h"
 
+#include <map>
 #include <iostream>
 #include <stdexcept>
 #include <fstream>
@@ -1593,6 +1594,17 @@ ps2x::PictureDevice &PS2Runtime::pictureDevice()
     return pictureDevice(0u);
 }
 
+// Amendment v3.25 (M3): the picture memories on the pictures' own device object of the renderer. DW5XL-DEBUG
+// PS2X_SMOOTH_OWN_RENDERER=0: on the game's device object, as before (for comparing).
+bool PS2Runtime::ownPicturesRenderer()
+{
+    static const bool on = [] {
+        const char *v = std::getenv("PS2X_SMOOTH_OWN_RENDERER");
+        return !(v && *v == '0');
+    }();
+    return on;
+}
+
 size_t PS2Runtime::pictureDeviceCount()
 {
     pictureDevice(0u);
@@ -1613,24 +1625,33 @@ ps2x::PictureDevice &PS2Runtime::pictureDevice(size_t index)
         // Amendment v3.22 (M4), two devices: each device's packets are read on a thread of their own (a side stream
         // with no main stream) into that device's picture GS (syncPictureGs makes them); the game's GS thread reads
         // only the game's packets.
-        const bool ownReaders = count >= 2u;
+        // Amendment v3.25 (M3): with the picture memories on the pictures' own device object (the default; DW5XL-DEBUG
+        // PS2X_SMOOTH_OWN_RENDERER=0: on the game's, as before) each memory has a reading thread of its own, and the
+        // game's GS thread reads only the game's packets. One device's packets go to the reader of their frame's memory.
+        const bool byMemory = count == 1u && ownPicturesRenderer();
+        const bool ownReaders = count >= 2u || byMemory;
+        const unsigned readers = count >= 2u ? count : byMemory ? 2u : 0u;
         if (!ownReaders)
         {
             // Amendment v3.9: before a picture's first packet is read on the GS thread: is there a place for its
             // read? If the three reads before it are unfinished on the graphics card, the picture is cut off there.
+            // v3.25 (M2): the place is asked of the memory of the picture's frame.
             m_gifArbiter.setSideStartFn([this]
             {
-                GS *picture = m_pictureGsPtr.load(std::memory_order_acquire);
+                GS *picture = pictureGsForFrame(m_gifArbiter.currentSideGroup());
                 return !picture || picture->pictureReadHasPlace();
             });
-            // M3: a picture that ends part way through leaves the picture GS's GIF input reset before the next.
+            // M3: a picture that ends part way through leaves the picture GS's GIF input reset before the next
+            // (v3.25: both memories; only the one it was read into had input open).
             m_gifArbiter.setSideCutFn([this]
             {
                 if (GS *picture = m_pictureGsPtr.load(std::memory_order_acquire))
                     picture->resetGifInput();
+                if (GS *second = m_pictureGs2Ptr.load(std::memory_order_acquire))
+                    second->resetGifInput();
             });
         }
-        for (unsigned i = 0; ownReaders && i < count; ++i)
+        for (unsigned i = 0; ownReaders && i < readers; ++i)
         {
             std::atomic<GS *> *memory = i == 0u ? &m_pictureGsPtr : &m_pictureGs2Ptr;
             auto reader = std::make_unique<GifArbiter>();
@@ -1664,6 +1685,46 @@ ps2x::PictureDevice &PS2Runtime::pictureDevice(size_t index)
             hooks.gif = [reader](std::shared_ptr<GifArbiter::SideBatch> batch) { return reader->submitSide(std::move(batch)); };
             hooks.announce = [reader](uint64_t unit, uint64_t frame) { reader->announceSide(unit, frame); };
             hooks.end = [reader](uint64_t unit) { reader->endSide(unit); };
+            if (byMemory)
+            {
+                // v3.25 (M3): to the reader of the frame's memory (noted at the frame's end, before any of its
+                // pictures is handed over); a unit's end to the reader it was announced to.
+                struct Units
+                {
+                    std::mutex mutex;
+                    std::map<uint64_t, unsigned> of;
+                };
+                auto units = std::make_shared<Units>();
+                hooks.gif = [this](std::shared_ptr<GifArbiter::SideBatch> batch)
+                {
+                    const unsigned m = pictureMemoryOfFrame(batch->group);
+                    return m_pictureReaders[m]->submitSide(std::move(batch));
+                };
+                hooks.announce = [this, units](uint64_t unit, uint64_t frame)
+                {
+                    const unsigned m = pictureMemoryOfFrame(frame);
+                    {
+                        std::lock_guard<std::mutex> lock(units->mutex);
+                        units->of[unit] = m;
+                        while (units->of.size() > 64u) // drawn units end by their last batch, not here
+                            units->of.erase(units->of.begin());
+                    }
+                    m_pictureReaders[m]->announceSide(unit, frame);
+                };
+                hooks.end = [this, units](uint64_t unit)
+                {
+                    unsigned m = 0u;
+                    {
+                        std::lock_guard<std::mutex> lock(units->mutex);
+                        auto it = units->of.find(unit);
+                        if (it == units->of.end())
+                            return;
+                        m = it->second;
+                        units->of.erase(it);
+                    }
+                    m_pictureReaders[m]->endSide(unit);
+                };
+            }
             // A frame's opening (in the game's GS order, on its GS thread) drops what every reader holds of earlier
             // frames (each waits for its reader between two packets) and, after the page copy, allows the frame.
             hooks.dropBefore = [this, ownReaders](uint64_t frame)
@@ -1671,10 +1732,14 @@ ps2x::PictureDevice &PS2Runtime::pictureDevice(size_t index)
                 if (!ownReaders)
                 {
                     const bool one = m_gifArbiter.dropSideBefore(frame);
-                    // A picture that was cut off may have left a GIF tag unfinished on the picture GS.
-                    GS *picture = m_pictureGsPtr.load(std::memory_order_acquire);
-                    if (one && picture)
-                        picture->resetGifInput();
+                    // A picture that was cut off may have left a GIF tag unfinished on a picture GS (v3.25: either).
+                    if (one)
+                    {
+                        if (GS *picture = m_pictureGsPtr.load(std::memory_order_acquire))
+                            picture->resetGifInput();
+                        if (GS *second = m_pictureGs2Ptr.load(std::memory_order_acquire))
+                            second->resetGifInput();
+                    }
                     return one;
                 }
                 bool cut = false;
@@ -1705,7 +1770,8 @@ ps2x::PictureDevice &PS2Runtime::pictureDevice(size_t index)
             m_pictureDevices.push_back(std::make_unique<ps2x::PictureDevice>(m_gs, std::move(hooks), i));
         }
         std::fprintf(stderr, "[smooth] pictures' devices: %u, %s (logical processors %u%s%s)\n", count,
-                     ownReaders ? "each with a picture GS and a reading thread" : "read by the game's GS thread",
+                     byMemory ? "a reading thread for each picture GS, on the pictures' own device object (v3.25)"
+                     : ownReaders ? "each with a picture GS and a reading thread" : "read by the game's GS thread",
                      processors, setting && *setting ? ", PS2X_SMOOTH_DEVICES=" : "",
                      setting && *setting ? setting : "");
     }
@@ -1720,7 +1786,7 @@ bool PS2Runtime::syncPictureGs(bool everything, uint32_t *pages, uint32_t *diffe
         m_pictureVram.assign(PS2_GS_VRAM_SIZE, 0u);
         // The privileged registers are the game's (read only: a picture is read with the game's display settings).
         if (!picture->initAsSecondMemory(m_gs, m_pictureVram.data(), static_cast<uint32_t>(m_pictureVram.size()),
-                                         &m_memory.gs()))
+                                         &m_memory.gs(), ownPicturesRenderer()))
             return false;
         std::lock_guard<std::mutex> lock(m_pictureReadSubmittedMutex);
         picture->setPictureReadSubmitted(m_pictureReadSubmitted);
@@ -1733,23 +1799,7 @@ bool PS2Runtime::syncPictureGs(bool everything, uint32_t *pages, uint32_t *diffe
     // instants, as it does). Without that it is not made, and the second device's pictures are dropped.
     if (!m_pictureGs2 && !m_pictureGs2Tried && pictureDeviceCount() > 1u)
     {
-        m_pictureGs2Tried = true; // once: making a memory waits for the graphics device to be idle
-        auto picture = std::make_unique<GS>();
-        m_pictureVram2.assign(PS2_GS_VRAM_SIZE, 0u);
-        if (picture->initAsSecondMemory(m_gs, m_pictureVram2.data(), static_cast<uint32_t>(m_pictureVram2.size()),
-                                        &m_memory.gs()) &&
-            picture->sharePictureHandoverWith(*m_pictureGs))
-        {
-            std::lock_guard<std::mutex> lock(m_pictureReadSubmittedMutex);
-            picture->setPictureReadSubmitted(m_pictureReadSubmitted);
-            m_pictureGs2 = std::move(picture);
-            m_pictureGs2Ptr.store(m_pictureGs2.get(), std::memory_order_release);
-            std::fprintf(stderr, "[smooth] the second pictures' device has a picture GS of its own\n");
-        }
-        else
-        {
-            std::fprintf(stderr, "[smooth] no picture GS for the second pictures' device: its pictures are dropped\n");
-        }
+        makePictureGs2();
         everything = true;
     }
     // The game's pages written since the last copy, taken once, go to every picture GS with the pages it wrote itself.
@@ -1787,6 +1837,109 @@ bool PS2Runtime::syncPictureGs(bool everything, uint32_t *pages, uint32_t *diffe
         *differ = count;
     }
     return true;
+}
+
+// Amendment v3.22 (M4), v3.25 (M2): the second picture GS. Tried once: making a memory waits for the graphics device
+// to be idle.
+bool PS2Runtime::makePictureGs2()
+{
+    if (m_pictureGs2)
+        return true;
+    if (m_pictureGs2Tried || !m_pictureGs)
+        return false;
+    m_pictureGs2Tried = true;
+    auto picture = std::make_unique<GS>();
+    m_pictureVram2.assign(PS2_GS_VRAM_SIZE, 0u);
+    if (picture->initAsSecondMemory(m_gs, m_pictureVram2.data(), static_cast<uint32_t>(m_pictureVram2.size()),
+                                    &m_memory.gs(), ownPicturesRenderer()) &&
+        picture->sharePictureHandoverWith(*m_pictureGs))
+    {
+        std::lock_guard<std::mutex> lock(m_pictureReadSubmittedMutex);
+        picture->setPictureReadSubmitted(m_pictureReadSubmitted);
+        m_pictureGs2 = std::move(picture);
+        m_pictureGs2Ptr.store(m_pictureGs2.get(), std::memory_order_release);
+        std::fprintf(stderr, "[smooth] a second picture GS (v3.25: the memories by turns; v3.22: the second device's)\n");
+        return true;
+    }
+    std::fprintf(stderr, "[smooth] no second picture GS: the pictures meant for it are dropped\n");
+    return false;
+}
+
+bool PS2Runtime::syncPictureGsFor(uint64_t frame, unsigned memory, const PictureGsChoose &choose, uint32_t *pages,
+                                  uint32_t *differ)
+{
+    // The first picture GS is made as syncPictureGs makes it (with every page).
+    bool first = false;
+    if (!m_pictureGs)
+    {
+        if (!syncPictureGs(true))
+            return false;
+        first = true;
+    }
+    GS *target = m_pictureGs.get();
+    if (memory != 0u)
+    {
+        if (!makePictureGs2())
+            return false;
+        target = m_pictureGs2.get();
+    }
+    const size_t slot = static_cast<size_t>(frame & 7u);
+    m_frameMemory[slot].store(memory, std::memory_order_relaxed);
+    m_frameMemoryFrame[slot].store(frame + 1u, std::memory_order_release);
+    const PictureGsPages game = m_gs.takeWrittenPages();
+    const PictureGsPages own = target->takeWrittenPages();
+    PictureGsPages changed = choose(game, own);
+    if (first && memory == 0u)
+        changed.reset(); // syncPictureGs(true) has just copied every page into it
+    if (pages)
+        *pages = static_cast<uint32_t>(changed.count());
+    if (changed.any() && !target->copyPagesFrom(m_gs, changed))
+        return false;
+    if (differ)
+    {
+        std::vector<uint8_t> a, b;
+        m_gs.snapshotVram(a);
+        target->snapshotVram(b);
+        uint32_t count = 0;
+        if (a.size() == b.size() && !a.empty())
+        {
+            for (size_t page = 0; page * 8192u < a.size(); ++page)
+                count += std::memcmp(&a[page * 8192u], &b[page * 8192u], 8192u) != 0 ? 1u : 0u;
+        }
+        else
+        {
+            count = 512u;
+        }
+        *differ = count;
+    }
+    return true;
+}
+
+void PS2Runtime::notePictureFrameMemory(uint64_t frame, unsigned memory)
+{
+    const size_t slot = static_cast<size_t>(frame & 7u);
+    m_frameMemory[slot].store(memory, std::memory_order_relaxed);
+    m_frameMemoryFrame[slot].store(frame + 1u, std::memory_order_release);
+}
+
+unsigned PS2Runtime::pictureMemoryOfFrame(uint64_t frame) const
+{
+    const size_t slot = static_cast<size_t>(frame & 7u);
+    if (m_frameMemoryFrame[slot].load(std::memory_order_acquire) == frame + 1u)
+        return m_frameMemory[slot].load(std::memory_order_relaxed);
+    return 0u;
+}
+
+GS *PS2Runtime::pictureGsForFrame(uint64_t frame, size_t device)
+{
+    const size_t slot = static_cast<size_t>(frame & 7u);
+    if (m_frameMemoryFrame[slot].load(std::memory_order_acquire) == frame + 1u)
+        return m_frameMemory[slot].load(std::memory_order_relaxed) != 0u ? m_pictureGs2Ptr.load(std::memory_order_acquire)
+                                                                          : m_pictureGsPtr.load(std::memory_order_acquire);
+    if (device == 1u)
+        if (GS *second = m_pictureGs2Ptr.load(std::memory_order_acquire))
+            return second;
+    return m_pictureGsPtr.load(std::memory_order_acquire);
 }
 
 ps2x::iop::ModuleLoadResult PS2Runtime::loadIopModuleBuffer(uint32_t guestAddress, const void *arguments, uint32_t argumentSize)
@@ -2054,9 +2207,10 @@ bool PS2Runtime::syncCoreSubsystems()
     m_gifArbiter.setWorkerEnabled(GifArbiter::workerRequestedByEnv());
     // Issue 049 v3.7: the packets of the pictures' device (the side stream) go to the picture GS, never to the
     // game's: without a picture GS (the renderer has no second memory) they are dropped.
+    // Amendment v3.25 (M2): to the picture memory of the packet's frame (by turns at UNLOCKED).
     m_gifArbiter.setSideProcessFn([this](GifPathId, const uint8_t *data, uint32_t size)
                                   {
-                                      if (GS *picture = m_pictureGsPtr.load(std::memory_order_acquire))
+                                      if (GS *picture = pictureGsForFrame(m_gifArbiter.currentSideGroup()))
                                           picture->processGIFPacket(data, size);
                                   });
     m_memory.setGifArbiter(&m_gifArbiter);

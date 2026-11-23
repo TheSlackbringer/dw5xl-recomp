@@ -16,6 +16,7 @@
 #include "hash.hpp"
 #include "shaders/slangmosh_iface.hpp"
 #include "shaders/slangmosh.hpp"
+#include <optional>
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -66,6 +67,9 @@ struct GSVulkanDevice
     bool storeTaken = false;
     uint64_t storeReadBytes = 0;
     uint64_t storeStalledAtWrite = 0;
+    // Issue 049, amendment v3.25 (M3): the pictures' device object reads the store and never writes it (the game's
+    // device object writes what both use; two writers would take turns overwriting one file).
+    bool storeWrites = true;
     void loadShaderStore();
     void readShaderStore();
     void writeShaderStore(bool always);
@@ -188,6 +192,20 @@ struct GSVulkanDevice
         // holding the GS device mutex.
         device.init_frame_contexts(16);
     }
+
+    // Issue 049, amendment v3.25 (approved 2026-11-22), M3: a device object of the in-between pictures' own on the
+    // context of `on` (the same graphics card and queues, the queue lock shared), with its own lock, frame contexts
+    // and GS memories, as a presenter makes one (v3.12, "M4-1"). It reads the shader store and never writes it.
+    struct PicturesOf {};
+    GSVulkanDevice(PicturesOf, const GSVulkanDevice &on)
+        : storeWrites(false), context(on.context), queues(on.queues), windowSupport(on.windowSupport)
+    {
+        device.set_context(*context);
+        device.set_queue_lock([lock = queues] { lock->lock(); }, [lock = queues] { lock->unlock(); });
+        loadShaderStore();
+        device.init_frame_contexts(16);
+        std::fprintf(stderr, "[gs] a device object of the pictures' own on the renderer's graphics card (v3.25)\n");
+    }
 };
 
 // ---- Issue 066: the store of compiled shader programs ----
@@ -287,7 +305,7 @@ void GSVulkanDevice::readShaderStore()
 
 void GSVulkanDevice::writeShaderStore(bool always)
 {
-    if (storePath.empty())
+    if (!storeWrites || storePath.empty())
         return;
     const uint64_t stalled = g_stalledCompiles.load(std::memory_order_relaxed);
     if (!always && stalled == storeStalledAtWrite)
@@ -388,6 +406,9 @@ struct GSVulkanBackend::Impl
 {
     // Declaration order ensures the interface dies before the device (which lives as long as any of its memories).
     std::shared_ptr<GSVulkanDevice> shared;
+    // Issue 049, amendment v3.25 (M3): the pictures' device object, made by the game's memory's first
+    // MakePicturesMemory (under its lock); the picture memories hold it too, so it lives as long as any of them.
+    std::shared_ptr<GSVulkanDevice> picturesDevice;
     // Issue 049 (amendment v3.12 step 3): what a presenter got from this memory (PresenterLink), made when asked for.
     std::shared_ptr<GSVulkanPresenterLink> link;
     Vulkan::Device &device;
@@ -579,7 +600,10 @@ struct GSVulkanBackend::Impl
         const auto &gpu = device.get_gpu_properties();
         if (gpu.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU)
             throw std::runtime_error("software Vulkan devices are not a GPU renderer");
-        if (like)
+        if (like && like->shared != shared)
+            std::fprintf(stderr, "[gs:vulkan] a GS memory on the pictures' device object (AA=%u samples)\n",
+                static_cast<unsigned>(opts.super_sampling));
+        else if (like)
             std::fprintf(stderr, "[gs:vulkan] a second GS memory on the same device (AA=%u samples)\n",
                 static_cast<unsigned>(opts.super_sampling));
         else
@@ -817,6 +841,37 @@ std::unique_ptr<GSRasterBackend> GSVulkanBackend::MakeSecondMemory()
     return std::unique_ptr<GSRasterBackend>(new GSVulkanBackend(std::make_unique<Impl>(p.shared, &p)));
 }
 
+// DW5XL (issue 049, amendment v3.25 M3): a GS memory on the pictures' device object (made at the first call).
+std::unique_ptr<GSRasterBackend> GSVulkanBackend::MakePicturesMemory()
+{
+    auto &p = *m_impl;
+    std::shared_ptr<GSVulkanDevice> pictures;
+    {
+        auto lock = p.access();
+        pictures = p.picturesDevice;
+    }
+    if (!pictures)
+    {
+        // Made without the game's lock (reading the shader store takes a while); the first one made is kept.
+        auto made = std::make_shared<GSVulkanDevice>(GSVulkanDevice::PicturesOf{}, *p.shared);
+        auto lock = p.access();
+        if (!p.picturesDevice)
+            p.picturesDevice = std::move(made);
+        pictures = p.picturesDevice;
+    }
+    // Making a GS memory waits for its device object to be idle: nothing of its other memories may be open. The game's
+    // memory is read for its output scale and samples only.
+    std::lock_guard<std::mutex> own(pictures->mutex);
+    pictures->flushAll();
+    return std::unique_ptr<GSRasterBackend>(new GSVulkanBackend(std::make_unique<Impl>(pictures, &p)));
+}
+
+bool GSVulkanBackend::SharesDeviceWith(const GSRasterBackend &other) const
+{
+    const auto *o = dynamic_cast<const GSVulkanBackend *>(&other);
+    return o && o->m_impl->shared == m_impl->shared;
+}
+
 namespace
 {
     // DW5XL-DEBUG PS2X_HOLD_TRACE: one backend function from start to end, its wait for the device lock included.
@@ -838,9 +893,17 @@ bool GSVulkanBackend::CopyPagesFrom(GSRasterBackend &source, const std::bitset<5
 {
     HoldTimed holdTimed(ps2x::hold::counters().copyPages);
     auto *from = dynamic_cast<GSVulkanBackend *>(&source);
-    if (!from || from == this || from->m_impl->shared != m_impl->shared)
+    if (!from || from == this)
         return false;
-    auto lock = m_impl->access(); // one lock for the device: it covers both memories
+    // Amendment v3.25 (M3): a memory on another device object of the same graphics card (the pictures' own): the
+    // source's lock first, then this one's (every caller takes them in that order).
+    const bool sameDevice = from->m_impl->shared == m_impl->shared;
+    if (!sameDevice && from->m_impl->shared->context.get() != m_impl->shared->context.get())
+        return false;
+    std::optional<Impl::Access> sourceLock;
+    if (!sameDevice)
+        sourceLock.emplace(from->m_impl->access());
+    auto lock = m_impl->access(); // one lock for the device: it covers both memories (v3.25: of its device object)
     auto &p = *m_impl;
     auto &s = *from->m_impl;
     if (p.currentScale.load(std::memory_order_relaxed) != s.currentScale.load(std::memory_order_relaxed) ||
@@ -854,8 +917,19 @@ bool GSVulkanBackend::CopyPagesFrom(GSRasterBackend &source, const std::bitset<5
         if (pages.test(page))
             list.push_back(page);
     const bool sourceHadDrawing = s.dirty;
+    // Amendment v3.25 (M3): the two device objects share the graphics card's queues, and the order there is what
+    // orders the copy (patch 0007's barriers cover everything before and after it in the queue). Each device object
+    // holds back what it submits until a fence or semaphore is asked for or its frame context moves on, so: the
+    // source's work goes to the queue before the copy, and the copy before the source can submit more.
+    if (!sameDevice)
+    {
+        s.gs.flush();
+        s.device.flush_frame();
+    }
     if (!p.gs.copy_pages_from(s.gs, list.data(), list.size())) // flushes both first
         return false;
+    if (!sameDevice)
+        p.device.flush_frame();
     s.dirty = false;
     if (sourceHadDrawing)
         s.drawingSent(); // amendment v3.16: the source's drawing (the game's) has just gone to the device

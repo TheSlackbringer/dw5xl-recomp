@@ -7,6 +7,7 @@
 #include <vector>
 #include <string>
 #include <string_view>
+#include <bitset>
 #include <functional>
 #if defined(_MSC_VER)
 #include <intrin.h>
@@ -577,6 +578,24 @@ public:
         return index == 0u || m_pictureGs2Ptr.load(std::memory_order_acquire) != nullptr;
     }
     bool syncPictureGs(bool everything, uint32_t *pages = nullptr, uint32_t *differ = nullptr);
+    // Issue 049, amendment v3.25 (approved 2026-11-22), M2: at UNLOCKED the pictures of a frame are drawn on a picture
+    // memory of the frame's own, two by turns (memory 0: the first picture GS, 1: the second, made on first use and
+    // handing its pictures to the first's hand-over). syncPictureGsFor (GS side, in stream order, at the frame's
+    // opening) notes the frame's memory and copies into it the pages `choose` picks from the game's pages written
+    // since the last copy (taken once a frame, whichever memory it is for) and the memory's own written pages.
+    // False when the memory cannot be made (the frame's packets are then dropped). `pages`, `differ`: as above.
+    using PictureGsPages = std::bitset<512>;
+    using PictureGsChoose = std::function<PictureGsPages(const PictureGsPages &game, const PictureGsPages &own)>;
+    bool syncPictureGsFor(uint64_t frame, unsigned memory, const PictureGsChoose &choose, uint32_t *pages = nullptr,
+                          uint32_t *differ = nullptr);
+    // The picture GS a frame's pictures are drawn on: the memory noted at its opening by syncPictureGsFor, else that
+    // of pictures' device `device` (as before v3.25). Null where that memory does not exist. Any thread.
+    GS *pictureGsForFrame(uint64_t frame, size_t device = 0u);
+    // Amendment v3.25 (M3): the memory a frame's pictures are drawn on, noted at the frame's end before any of its
+    // pictures is handed over (0 or 1; by turns at UNLOCKED). The pictures' device's packets go to that memory's
+    // reader. Any thread.
+    void notePictureFrameMemory(uint64_t frame, unsigned memory);
+    unsigned pictureMemoryOfFrame(uint64_t frame) const;
     // Issue 049 (amendment v3.7, changes 2 and 3): the pictures' own VIF1/VU1 device, on a thread of its own
     // (runtime/ps2_picture_device.h). Made on first use, before the game runs; the GS thread reads its packets into
     // the picture GS between the game's own (GifArbiter's side stream).
@@ -670,6 +689,12 @@ private:
     std::unique_ptr<GS> m_pictureGs2;
     std::atomic<GS *> m_pictureGs2Ptr{nullptr};
     bool m_pictureGs2Tried = false;             // syncPictureGs (GS side) tried to make it
+    bool makePictureGs2();                      // v3.25: the second picture GS (GS side); false when it cannot be made
+    static bool ownPicturesRenderer();          // v3.25 (M3): the picture memories on the pictures' own device object
+    // v3.25: the memory of the frames opened by turns (syncPictureGsFor): frame + 1 (0: none) and the memory, by
+    // frame & 7 (pictures of a frame are kept two frames at most).
+    std::atomic<uint64_t> m_frameMemoryFrame[8] = {};
+    std::atomic<unsigned> m_frameMemory[8] = {};
     std::unique_ptr<GifArbiter> m_pictureReaders[2]; // v3.22 (M4): after the picture GS: they go first
     std::vector<std::unique_ptr<ps2x::PictureDevice>> m_pictureDevices; // after the readers: they go first (v3.22)
     std::mutex m_pictureDevicesMutex;

@@ -32,6 +32,8 @@ public:
     void Reset() override;
     void SerializeState(ps2x::StateArchive &archive) override; // DW5XL (issue 027)
     std::unique_ptr<GSRasterBackend> MakeSecondMemory() override; // DW5XL (issue 049, fact-finding)
+    std::unique_ptr<GSRasterBackend> MakePicturesMemory() override; // DW5XL (issue 049, amendment v3.25 M3)
+    bool SharesDeviceWith(const GSRasterBackend &other) const override; // DW5XL (issue 049, amendment v3.25 M3)
     // DW5XL (issue 049, amendment v3.12 step 2): whether this renderer's graphics device was made with window
     // support (the system's surface extensions and the swap chain extension), so that a presenter can show its
     // pictures without reading them back.

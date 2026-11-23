@@ -140,13 +140,13 @@ void GS::init(uint8_t *vram, uint32_t vramSize, GSRegisters *privRegs)
     reset();
 }
 
-bool GS::initAsSecondMemory(GS &first, uint8_t *vram, uint32_t vramSize, GSRegisters *privRegs)
+bool GS::initAsSecondMemory(GS &first, uint8_t *vram, uint32_t vramSize, GSRegisters *privRegs, bool picturesDevice)
 {
     std::unique_ptr<GSRasterBackend> backend;
     {
         std::lock_guard<std::recursive_mutex> lock(first.m_stateMutex);
         if (first.m_backend)
-            backend = first.m_backend->MakeSecondMemory();
+            backend = picturesDevice ? first.m_backend->MakePicturesMemory() : first.m_backend->MakeSecondMemory();
     }
     if (!backend)
         return false;

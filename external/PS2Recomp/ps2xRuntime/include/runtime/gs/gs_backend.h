@@ -69,9 +69,22 @@ public:
     // device, with registers and VRAM of its own: what is drawn there never touches this one. Its output scale is
     // this one's. It must be destroyed before this one. Renderers without it return nothing.
     virtual std::unique_ptr<GSRasterBackend> MakeSecondMemory() { return nullptr; }
+    // Issue 049, amendment v3.25 (approved 2026-11-22), M3: a GS memory for in-between pictures on a device object of
+    // the pictures' own, on this renderer's graphics card (the same queues; a lock, frame contexts and memories of its
+    // own), so that drawing pictures never waits for this renderer's lock nor this one for theirs. The device object
+    // is made at the first call; later calls make further memories on it. Output scale and samples are this one's.
+    // Pages are copied into it with CopyPagesFrom. Renderers without it return nothing.
+    virtual std::unique_ptr<GSRasterBackend> MakePicturesMemory() { return nullptr; }
+    // Whether this memory and `other` are on one device object (one lock, one frame context).
+    virtual bool SharesDeviceWith(const GSRasterBackend &other) const
+    {
+        (void)other;
+        return true;
+    }
     // The given VRAM pages of `source` (a memory of the same renderer), its palette and its registers as they are
     // after everything submitted to it so far, copied into this memory on the graphics card, after everything
-    // submitted to this one so far. False when the two do not share a device.
+    // submitted to this one so far. False when the two do not share a graphics card (v3.25 M3: memories on two device
+    // objects of one card are copied across them, the source's lock taken first).
     virtual bool CopyPagesFrom(GSRasterBackend &source, const std::bitset<512> &pages)
     {
         (void)source;

@@ -288,6 +288,7 @@ void GifArbiter::setSideCutFn(SideCutFn fn)
 void GifArbiter::runSide()
 {
     SideBatch &batch = *m_sideCurrent;
+    m_sideReadingGroup.store(batch.group, std::memory_order_relaxed); // v3.25: also for the start and cut questions
     // Issue 049, amendment v3.9: before a unit's first packet is read: may it start? (The answer comes from the
     // renderer: is there a place for the picture's read.) A unit refused is dropped batch by batch as they come up.
     if (batch.unit != 0u)
@@ -340,6 +341,7 @@ void GifArbiter::runSide()
             const bool timed = ps2x::hold::enabled(); // DW5XL-DEBUG PS2X_HOLD_TRACE
             const uint64_t packetFrom = timed ? ps2x::hold::nowNs() : 0u;
             g_gifArbiterCurrentPath = static_cast<int>(p.path);
+            m_sideReadingGroup.store(batch.group, std::memory_order_relaxed); // v3.25: currentSideGroup()
             m_sideProcessFn(p.path, batch.bytes.data() + p.offset, p.size);
             g_gifArbiterCurrentPath = 0;
             if (timed)

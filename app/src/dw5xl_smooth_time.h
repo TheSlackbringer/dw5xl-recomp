@@ -4,11 +4,16 @@
 //  - FinishedFrames (v3.6): the game's frames numbered, the one finished and not sent yet.
 //  - loopT, loopRoom (v3.20, approved 2026-11-18): the loop that draws the pictures one at a time, as games do. The
 //    time line, the count a frame and the head start of v3.5 to v3.19 were taken out with it.
+//  - keepFrames, PagesByTurns, MakingAcrossPairs, loopStartUnlocked (v3.25, approved 2026-11-22): at UNLOCKED a
+//    picture may run past the game's next frame end.
 #pragma once
 
 #include <atomic>
+#include <bitset>
 #include <cstdint>
+#include <map>
 #include <memory>
+#include <mutex>
 #include <utility>
 #include <vector>
 
@@ -174,4 +179,56 @@ namespace dw5xl::smooth
         uint64_t m_frame = 0, m_field = 0;
         int m_started = 0;
     };
+
+    // ---- Amendment v3.25 (approved 2026-11-22, "approve numers as today"): at UNLOCKED a picture may run past the
+    // game's next frame end. Each frame's pictures keep what they were started from: the frame's start copy on the
+    // pictures' device and a picture memory of the frame's own (two by turns). The fixed choices of FRAME RATE keep
+    // v3.24's rules (loopRoom, loopStart, InTheMaking above). ----
+    // For how many frames a frame's pictures are kept: UNLOCKED 2 (a picture of frame f is given up only at frame
+    // f+2's end, when its memory takes frame f+2's pages), every fixed choice 1 (as today: at the next frame's end).
+    unsigned keepFrames(bool unlocked);
+    // The frame at whose end a picture of `frame` still in the making is given up.
+    inline uint64_t givenUpAtEndOf(uint64_t frame, unsigned keep) { return frame + keep; }
+    // The picture memory a frame's pictures are drawn on: two by turns, the frame's parity.
+    inline unsigned pictureMemoryFor(uint64_t frame) { return static_cast<unsigned>(frame & 1u); }
+    // The pages to copy into a frame's memory at the frame's end: those the game wrote since that memory's last copy
+    // (the frame before and this one) and those the memory wrote itself; every page where that memory's last copy was
+    // not for the frame two before (its first use, a frame left out, a break).
+    class PagesByTurns
+    {
+    public:
+        using Pages = std::bitset<512>;
+        // `gameWritten`: the game's pages written since the copy of the frame before (taken once a frame);
+        // `memoryWritten`: the pages the frame's memory wrote itself since its last copy.
+        Pages atFrameEnd(uint64_t frame, const Pages &gameWritten, const Pages &memoryWritten);
+        // Every page at the next copy of each memory (a change between UNLOCKED and a fixed choice, a state load).
+        void reset() { m_have = false; m_copied[0] = m_copied[1] = kNone; }
+    private:
+        static constexpr uint64_t kNone = ~0ull;
+        bool m_have = false;
+        uint64_t m_lastFrame = 0;
+        Pages m_lastGame;
+        uint64_t m_copied[2] = {kNone, kNone};
+    };
+    // The pictures in the making (started and not yet done or given up), across pairs: the ends come on other
+    // threads. At UNLOCKED a picture of the pair before still being made counts until it is done or its frame is
+    // given up (keep 2); at a fixed choice a new pair counts from 0, as InTheMaking does.
+    class MakingAcrossPairs
+    {
+    public:
+        void started(uint64_t frame);
+        void ended(uint64_t frame);
+        unsigned count(uint64_t newestFrame, unsigned keep) const;
+    private:
+        mutable std::mutex m_mutex;
+        std::map<uint64_t, int> m_byFrame;
+    };
+    // Room at UNLOCKED: one more on their way than there are makers (two with one maker, as v3.20; three with two).
+    inline int loopOnTheirWayUnlocked(int makers) { return makers + 1; }
+    // The start at UNLOCKED. `inTheMaking`: of any pair (MakingAcrossPairs); `onTheirWay`: started and not yet shown,
+    // left out or given up; `sinceLastStartMs`: since the loop started the picture before (below 0: none);
+    // `expectedMs`: the mean making time (PictureTimes::expected; 0: none known). One maker: when the one before is
+    // done (v3.23 M3). Two: a maker free and, where a time is known, at least half the expected time since the start
+    // before, so two free makers do not start two pictures of one moment (fact 23); no time known: one at a time.
+    bool loopStartUnlocked(int makers, int inTheMaking, int onTheirWay, double sinceLastStartMs, double expectedMs);
 }

@@ -106,6 +106,14 @@ namespace ps2x
         PictureDevice &operator=(const PictureDevice &) = delete;
 
         void takeStart(uint64_t frame, const Vif1Unit &vif1, const VU1Interpreter &vu1);
+        // Amendment v3.25 (approved 2026-11-22), M2: for how many frames a frame's pictures are kept (its start copy,
+        // its packets on the GS side). 1 (default, every fixed choice of FRAME RATE): a frame's pictures are given up
+        // at the next frame's start, as before. 2 (UNLOCKED): only at the start of the frame after next, when the
+        // frame's picture memory takes that frame's pages; the next frame's opening drops nothing of them, unless
+        // the frame itself was never opened (its memory never got its pages). Any thread; takes effect at the next
+        // takeStart and open.
+        void setKeepFrames(unsigned keep) { m_keep.store(keep < 1u ? 1u : keep, std::memory_order_release); }
+        unsigned keepFrames() const { return m_keep.load(std::memory_order_acquire); }
         void open(uint64_t frame, const std::function<void()> &prepare);
         // Returns the picture's unit number (amendment v3.22).
         uint64_t submit(Picture picture);
@@ -158,7 +166,11 @@ namespace ps2x
 
         void threadMain();
         void run(Picture &picture, const Start &start);
-        bool givenUp(uint64_t frame) const { return frame < m_startFrame.load(std::memory_order_acquire); }
+        // A frame's pictures are given up once a start `keep` frames later is taken (v3.25: 1 or 2).
+        bool givenUp(uint64_t frame) const
+        {
+            return frame + m_keep.load(std::memory_order_acquire) <= m_startFrame.load(std::memory_order_acquire);
+        }
         void addPacket(GifPathId path, const uint8_t *bytes, uint32_t size, uint8_t part);
         void newBatch(uint64_t frame);
         void sendBatch();
@@ -189,6 +201,8 @@ namespace ps2x
         std::deque<Picture> m_queue;
         std::vector<std::shared_ptr<Start>> m_starts, m_spare;
         std::atomic<uint64_t> m_startFrame{0};          // the newest frame whose start is taken; earlier ones are given up
+        std::atomic<unsigned> m_keep{1u};               // v3.25: setKeepFrames
+        uint64_t m_opened = 0;                          // v3.25: the frame opened last (open() runs in the GS order)
         bool m_busy = false;                            // a picture is in its VIF1/VU1 work
         bool m_stop = false;
         std::atomic<int> m_load{0};                     // v3.22: see load()
