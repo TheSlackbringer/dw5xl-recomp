@@ -265,7 +265,9 @@ Capture the same moment from the port and compare side by side. Screenshots are 
 `PS2X_GS_RECORD=<file> PS2X_GS_RECORD_FROM=<tick> PS2X_GS_RECORD_TO=<tick>` records every renderer call (starts with
 a VRAM snapshot; ~2 MB/tick in battle). `app/build/dw5xl_gsrender <rec> <cpu|vulkan> <outdir> <ticks> [--fb ...]
 [--stop-at <record>] [--probe "x,y;..." --z zbp,zpsm]` replays it; bisect with `--stop-at`.
-`dw5xl_gsrec dump <rec> --from N --count M --fields` lists the draws. Vulkan renderer fixes are runtime patches in
+`dw5xl_gsrec dump <rec> --from N --count M --fields` lists the draws.
+Set `PS2X_GS_RECORD_FROM=key` and/or `PS2X_VIF1_CAPTURE_FROM=key` (with `PS2X_VU1_ASYNC=0` for VIF1) to start the
+capture with F11 instead of a tick number; it then covers `PS2X_CAPTURE_TICKS` fields (default 10) unless `*_TO` is set. Vulkan renderer fixes are runtime patches in
 `vendor/parallel-gs-patches/` (shader SPIR-V via `tools/parallel_gs_splice_shader.py`).
 
 ### Ghidra

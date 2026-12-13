@@ -45,6 +45,7 @@
 #include <string>
 #include <cmath>
 #include "runtime/hotkeys.h"
+#include "capture_key.h"
 #include "runtime/ps2_present_feedback.h"
 
 namespace ps2_stubs
@@ -4008,6 +4009,17 @@ void PS2Runtime::run()
             ps2x::settings::saveText("show_fps", showFps() ? "on" : "off");
         }
         const bool s_showFpsOverlay = showFps();
+        // F11: developer capture (capture_key.h), only when a recorder waits for the key.
+        static const bool s_captureKey = ps2x::capture_key::anyRequested();
+        if (s_captureKey && IsKeyPressed(ps2x::hotkeys::key(ps2x::hotkeys::Action::Capture)))
+        {
+            const uint64_t now = eeScheduler().currentVSyncTick();
+            if (ps2x::capture_key::start(now))
+                std::fprintf(stderr, "[capture] F11: capturing fields %llu..%llu\n", static_cast<unsigned long long>(now + 1u),
+                             static_cast<unsigned long long>(now + ps2x::capture_key::length()));
+            else
+                std::fprintf(stderr, "[capture] F11: a capture was already made in this run\n");
+        }
         // F8: build ID and game tick, to match screenshots with logs (off by default).
         static bool s_showBuildOverlay = false;
         if (IsKeyPressed(ps2x::hotkeys::key(ps2x::hotkeys::Action::BuildOverlay)))

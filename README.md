@@ -118,6 +118,7 @@ Cross opens a page, Back returns from it. Up/Down picks a setting, Left/Right ch
 | **F9** | Load state: goes back to the moment of the last F5. |
 | **Shift+F9** | Undo the last load: goes back to where you were before pressing F9. |
 | **F10** | Discs window: see the installed discs, add or repair the DW5 disc, check the files. |
+| **F11** | Developer capture: only active when started with `PS2X_GS_RECORD_FROM=key` or `PS2X_VIF1_CAPTURE_FROM=key` (see AGENTS.md). |
 
 Save states (the quick slot, SLOT 1–5, and the state before the last load, each with its picture) are kept in the `states` folder next to the game files and keep working after updates; a state is only refused when an update changed what a state holds.
 

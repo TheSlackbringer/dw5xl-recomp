@@ -2,6 +2,7 @@
 #include "vif1_capture.h"
 
 #include "runtime/ps2_memory.h"
+#include "capture_key.h"
 
 #include <cstdlib>
 #include <cstring>
@@ -73,6 +74,7 @@ namespace Vif1Capture
             uint64_t fromTick = 0;
             uint64_t toTick = 0;
             uint64_t maxBytes = 0;
+            bool keyStart = false; // PS2X_VIF1_CAPTURE_FROM=key: wait for F11 (capture_key.h)
             Writer writer;
             VU1Interpreter *vu1 = nullptr;
             std::function<uint32_t()> fbrst;
@@ -83,8 +85,9 @@ namespace Vif1Capture
                     return;
                 configured = true;
                 path = std::getenv("PS2X_VIF1_CAPTURE");
-                fromTick = envU64("PS2X_VIF1_CAPTURE_FROM", 0u);
-                toTick = envU64("PS2X_VIF1_CAPTURE_TO", fromTick + 10u);
+                keyStart = ps2x::capture_key::requested("PS2X_VIF1_CAPTURE_FROM");
+                fromTick = keyStart ? UINT64_MAX : envU64("PS2X_VIF1_CAPTURE_FROM", 0u);
+                toTick = keyStart ? UINT64_MAX : envU64("PS2X_VIF1_CAPTURE_TO", fromTick + 10u);
                 maxBytes = envU64("PS2X_VIF1_CAPTURE_MAX_MB", 256u) << 20u;
                 std::fprintf(stderr, "[vif1cap] armed: %s ticks %llu..%llu max %llu MiB\n", path.c_str(),
                              static_cast<unsigned long long>(fromTick), static_cast<unsigned long long>(toTick),
@@ -138,6 +141,15 @@ namespace Vif1Capture
         if (c.done || !data || sizeBytes == 0u)
             return;
         const uint64_t tick = memory.gs().vsyncTick.load(std::memory_order_acquire);
+        if (c.keyStart && c.fromTick == UINT64_MAX)
+        {
+            const uint64_t start = ps2x::capture_key::startTick().load(std::memory_order_acquire);
+            if (start == UINT64_MAX)
+                return;
+            c.fromTick = start;
+            c.toTick = envU64("PS2X_VIF1_CAPTURE_TO", 0u) ? envU64("PS2X_VIF1_CAPTURE_TO", 0u)
+                                                           : start + ps2x::capture_key::length() - 1u;
+        }
         if (tick < c.fromTick)
             return;
         if (tick > c.toTick)

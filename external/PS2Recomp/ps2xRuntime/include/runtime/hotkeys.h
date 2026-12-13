@@ -16,6 +16,7 @@ namespace ps2x::hotkeys
         BuildOverlay, // F8: build ID and game tick overlay (issue 012)
         LoadState,    // F9: load the quick slot; Shift+F9 undoes the last F9 (issue 027 v3)
         Discs,        // F10: Discs window (installed mode)
+        Capture,      // F11: start a developer capture (only with PS2X_GS_RECORD_FROM=key / PS2X_VIF1_CAPTURE_FROM=key)
     };
 
     struct Binding
@@ -30,6 +31,7 @@ namespace ps2x::hotkeys
         {Action::AntiAliasing, KEY_F3, "F3"},   {Action::OutputScale, KEY_F4, "F4"},
         {Action::SaveState, KEY_F5, "F5"},      {Action::BuildOverlay, KEY_F8, "F8"},
         {Action::LoadState, KEY_F9, "F9"},      {Action::Discs, KEY_F10, "F10"},
+        {Action::Capture, KEY_F11, "F11"},
     };
 
     constexpr const Binding &binding(Action action)

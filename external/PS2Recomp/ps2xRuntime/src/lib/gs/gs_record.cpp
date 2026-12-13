@@ -1,4 +1,5 @@
 #include "gs_record.h"
+#include "../capture_key.h"
 
 #include "runtime/gs/gs_cpu_backend.h"
 #ifdef PS2X_HAS_VULKAN_GS
@@ -28,6 +29,9 @@ namespace
             const uint32_t header[2] = {GSRecord::kVersion, 0u};
             std::fwrite(header, sizeof(header), 1u, m_file);
         }
+
+        // DW5XL-DEBUG: the window opens at the F11 key (capture_key.h) instead of a tick number.
+        void waitForKey() { m_keyStart = true; }
 
         ~RecordingBackend() override
         {
@@ -134,6 +138,18 @@ namespace
         void recordPresent(const GSPresentationRequest &request)
         {
             std::lock_guard<std::mutex> lock(m_mutex);
+            // DW5XL-DEBUG: PS2X_GS_RECORD_FROM=key waits for F11 (capture_key.h); the VRAM snapshot below makes
+            // the window replayable on its own.
+            if (m_keyStart && !m_active && !m_closed)
+            {
+                const uint64_t start = ps2x::capture_key::startTick().load(std::memory_order_acquire);
+                if (start == UINT64_MAX)
+                    return;
+                m_keyStart = false;
+                m_fromTick = start;
+                if (m_toTick == UINT64_MAX)
+                    m_toTick = start + ps2x::capture_key::length() - 1u;
+            }
             // The PS2X_GS_RECORD_FROM/TO window opens and closes on presentation ticks.
             if (!m_active && !m_closed && request.vsyncTick >= m_fromTick)
             {
@@ -294,6 +310,7 @@ namespace
         std::unique_ptr<GSRasterBackend> m_inner;
         std::FILE *m_file = nullptr;
         uint64_t m_fromTick = 0;
+        bool m_keyStart = false;
         uint64_t m_toTick = UINT64_MAX;
         bool m_active = true;
         bool m_closed = false;
@@ -398,12 +415,19 @@ std::unique_ptr<GSRasterBackend> makeGsRasterBackend()
     {
         if (std::FILE *file = openRecordFile(path))
         {
-            const uint64_t fromTick = envTick("PS2X_GS_RECORD_FROM", 0u);
+            const bool keyStart = ps2x::capture_key::requested("PS2X_GS_RECORD_FROM");
+            const uint64_t fromTick = keyStart ? UINT64_MAX : envTick("PS2X_GS_RECORD_FROM", 0u);
             const uint64_t toTick = envTick("PS2X_GS_RECORD_TO", UINT64_MAX);
             std::fprintf(stderr, "[gs] recording backend calls to %s (format v%u, ticks %llu..%llu)\n", path,
                          GSRecord::kVersion, static_cast<unsigned long long>(fromTick),
                          static_cast<unsigned long long>(toTick));
-            return std::make_unique<RecordingBackend>(std::move(backend), file, fromTick, toTick);
+            auto recorder = std::make_unique<RecordingBackend>(std::move(backend), file, fromTick, toTick);
+            if (keyStart)
+            {
+                recorder->waitForKey();
+                std::fprintf(stderr, "[gs] recording starts when F11 is pressed\n");
+            }
+            return recorder;
         }
         std::fprintf(stderr, "[gs] cannot open PS2X_GS_RECORD file %s\n", path);
     }
