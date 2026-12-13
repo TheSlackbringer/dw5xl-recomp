@@ -32,9 +32,9 @@ for path in "${inputs[@]}"; do
     [[ -e "$path" ]] || { echo "Missing $path (see README.md: dependencies, then tools/regen.sh all)" >&2; exit 1; }
 done
 for file in recomp/dw5xl/output/ps2_recompiled_functions.h \
-            recomp/dw5xl/overlays/ovl00/output/register_functions.cpp \
-            recomp/dw5xl/overlays/ovl01/output/register_functions.cpp \
-            recomp/dw5xl/overlays/ovl02/output/register_functions.cpp \
+            recomp/dw5xl/overlays/ovl00/output/ps2_generated_sources.json \
+            recomp/dw5xl/overlays/ovl01/output/ps2_generated_sources.json \
+            recomp/dw5xl/overlays/ovl02/output/ps2_generated_sources.json \
             app/deps/parallel-gs/gs/gs_interface.cpp \
             app/deps/parallel-gs/Granite/third_party/volk/volk.c; do
     [[ -f "$file" ]] || { echo "Incomplete input: $file is missing" >&2; exit 1; }
