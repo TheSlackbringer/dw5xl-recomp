@@ -18,10 +18,11 @@ A native PC port of **Dynasty Warriors 5: Xtreme Legends** for the PlayStation 2
 
 ## This fork: US disc and texture packs
 
-This fork adds two things to the upstream port:
+This fork adds three things to the upstream port:
 
 - **The US release** (`SLUS-21299`, *Dynasty Warriors 5 Xtreme Legends* NTSC-U) can be built and played, alongside the PAL one. The US profile in `recomp/dw5xl_us/` was derived from the PAL profile without a PAL disc: `tools/us/pal_to_us.py` finds where each PAL function and data block moved in the US program and checks the result (call targets, jump tables, copied SDK blocks, VU microcode checksums, the overrides' expected instructions). See [tools/us/README.md](tools/us/README.md). Load Original happens by itself on boot when a US *Dynasty Warriors 5* disc image (`SLUS-21153`) is next to the game: any `.iso` in `game/dw5xl/`, `game/`, or `game/dw5/`, or the file named by `PS2X_DW5_ISO`. The image is checked (its `SYSTEM.CNF` must boot `SLUS_211.53`, which must be a PS2 executable) but never copied or extracted; the log shows which image was used.
 - **Texture dumping and replacement** with PCSX2's texture names, so a PCSX2 texture pack for the same disc can be dropped in. See [Texture packs](#texture-packs).
+- **Faster player characters**: the characters the players control play C1 (charge attack 1, Triangle from standing or running) at 1.25x speed, so its hits land sooner, and run 20% faster. Enemies and allies keep the game's speeds. See [Player speed](#player-speed).
 
 The installer window (release builds) still knows only the PAL disc. To build for Windows from the US disc, use the two scripts in [tools/windows/README.md](tools/windows/README.md#quick-path-two-scripts) (WSL2 for the code generation, then a native Windows build).
 
@@ -33,6 +34,20 @@ Put the pack's files in `textures/<SERIAL>/replacements/` next to the game files
 - Supported now: PNG replacements of whole textures without mipmaps. Not yet: DDS files, PCSX2's region (`-r...`) and mip-level (`-mip...`) names, and textures the game draws itself (render targets).
 - Replacements are sampled with the original texture's coordinates, so a larger image only adds detail; the game's own filtering, wrapping and clamping still apply.
 - Do not commit or redistribute texture packs or dumps: they are made from the game's art.
+
+## Player speed
+
+Two values in `dw5xl.ini` (next to the game files); 1.00 is the game's own speed, values from 0.50 to 3.00 are accepted:
+
+```
+player_c1_speed = 1.25
+player_run_speed = 1.20
+```
+
+- Only the players' characters change, in one- and two-player games. C1 is recognised as a charge press from a non-attack move on the ground, so C2-C6 and jump charges keep their speed (a charge attack on horseback is not checked yet: it may count as C1); the parts of C1 that follow on by themselves keep the higher speed.
+- While the Speed Up item is active the game's own Speed Up speed applies (no extra 20% on top).
+- `PS2X_PLAYER_SPEED_TRACE=1` logs every move a player starts, marking the ones treated as C1.
+- US release only checked so far (the PAL addresses are translated, not tested).
 
 ## Status
 
