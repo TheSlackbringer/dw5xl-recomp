@@ -28,8 +28,11 @@ tools/us/vu_inputs_us.py game/dw5xl       # app/setup/vu1lift/vu1_inputs_us.h: w
 
 ## What is not carried over
 
-- **Load Original** (the DW5 disc) checks the PAL DW5 disc: on the US release the game's own disc check runs. A US
-  DW5 disc (`SLUS-21058`) would need its own checksums.
+- **Load Original**: on the US release it is automatic, from a US DW5 disc image (`SLUS-21153`; the US game itself
+  asks for `SLUS_211.53`) placed next to the game, see `app/setup/load_original.h`. The image's executable is not
+  pinned to a checksum yet (no US DW5 disc was at hand): the log prints its SHA-256, and putting it in
+  `kUsOriginalSha256` makes the check exact. The menu's manual Load Original (the game's own disc check) is not
+  redirected to the image.
 - **The installer window** of release builds knows only the PAL disc's file checksums. Building from source (see
   `BUILDING.md`) works for the US disc.
 - **IOP modules**: if the US disc's sound/IO modules differ from the PAL ones, `tools/regen.sh` leaves them to the
