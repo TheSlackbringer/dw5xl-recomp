@@ -127,10 +127,10 @@ if ($Compiler -eq "clang-cl") {
 # 3. Inputs that are not in Git.
 $generated = @(
     "recomp\dw5xl\output\ps2_recompiled_functions.h",
-    "recomp\dw5xl\output\register_functions.cpp",
-    "recomp\dw5xl\overlays\ovl00\output\register_functions.cpp",
-    "recomp\dw5xl\overlays\ovl01\output\register_functions.cpp",
-    "recomp\dw5xl\overlays\ovl02\output\register_functions.cpp"
+    "recomp\dw5xl\output\ps2_generated_sources.json",
+    "recomp\dw5xl\overlays\ovl00\output\ps2_generated_sources.json",
+    "recomp\dw5xl\overlays\ovl01\output\ps2_generated_sources.json",
+    "recomp\dw5xl\overlays\ovl02\output\ps2_generated_sources.json"
 )
 foreach ($file in $generated) {
     if (-not (Test-Path $file)) {

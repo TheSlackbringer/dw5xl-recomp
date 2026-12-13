@@ -1,5 +1,5 @@
-# English PAL DW5 Xtreme Legends (SLES_538.60), built on PS2Recomp's runtime.
-# Generated game code stays local under ../recomp/dw5xl/output.
+# DW5 Xtreme Legends, English PAL (SLES_538.60) or US (SLUS_212.99), built on PS2Recomp's runtime.
+# Generated game code stays local under ../recomp/dw5xl/output (from whichever disc was extracted to game/dw5xl).
 cmake_minimum_required(VERSION 3.20)
 project(dw5xl LANGUAGES C CXX)
 
@@ -12,6 +12,16 @@ set(PS2RECOMP_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../external/PS2Recomp")
 # release's launcher builds the game (issue 011 v5).
 set(DW5XL_RECOMP_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../recomp" CACHE PATH "Folder holding the generated game code")
 set(DW5XL_GENERATED_DIR "${DW5XL_RECOMP_ROOT}/dw5xl/output")
+# Which release the generated code came from (tools/regen.sh and the setup wizard pick the profile by the disc's
+# program: recomp/dw5xl for PAL, recomp/dw5xl_us for US). Only tests that compile generated functions by their PAL
+# names depend on it; the game itself finds its release at run time (src/dw5xl_region.h).
+if(EXISTS "${DW5XL_RECOMP_ROOT}/../game/dw5xl/SLUS_212.99" AND NOT EXISTS "${DW5XL_RECOMP_ROOT}/../game/dw5xl/SLES_538.60")
+    set(DW5XL_RELEASE_DEFAULT US)
+else()
+    set(DW5XL_RELEASE_DEFAULT PAL)
+endif()
+set(DW5XL_RELEASE "${DW5XL_RELEASE_DEFAULT}" CACHE STRING "Release of the generated game code: PAL or US")
+set_property(CACHE DW5XL_RELEASE PROPERTY STRINGS PAL US)
 include(cmake/vu_sources.cmake)
 set(DW5XL_VU1_LIFTED_SRC "${DW5XL_RECOMP_ROOT}/dw5xl/vu1/dw5xl_vu1_lifted.cpp")
 dw5xl_vu_sources("${DW5XL_RECOMP_ROOT}/dw5xl/vu1" DW5XL_VU1_LIFTED_SOURCES)
@@ -61,8 +71,10 @@ add_executable(dw5xl
     src/dw5xl_install.cpp
     src/dw5xl_load_original.cpp
     src/dw5xl_widescreen.cpp
+    src/dw5xl_player_speed.cpp
     src/dw5xl_pc_settings.cpp
     src/dw5xl_main_menu.cpp
+    src/dw5xl_region.cpp
     setup/wizard_console.cpp
 )
 target_include_directories(dw5xl PRIVATE "${DW5XL_GENERATED_DIR}" "${PS2RECOMP_DIR}/ps2xRuntime/src/lib")
@@ -90,7 +102,7 @@ set_target_properties(dw5xl PROPERTIES UNITY_BUILD ON UNITY_BUILD_BATCH_SIZE 64)
 if(DW5XL_BATCHED)
     set_target_properties(dw5xl PROPERTIES UNITY_BUILD OFF)
 endif()
-set_source_files_properties(src/dw5xl_allocators.cpp src/dw5xl_pad2.cpp src/dw5xl_images.cpp src/ipu_idec.cpp src/dw5xl_overlays.cpp src/dw5xl_install.cpp src/dw5xl_load_original.cpp src/dw5xl_widescreen.cpp src/dw5xl_pc_settings.cpp src/dw5xl_main_menu.cpp setup/wizard_console.cpp PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON SKIP_PRECOMPILE_HEADERS ON)
+set_source_files_properties(src/dw5xl_allocators.cpp src/dw5xl_pad2.cpp src/dw5xl_images.cpp src/ipu_idec.cpp src/dw5xl_overlays.cpp src/dw5xl_install.cpp src/dw5xl_load_original.cpp src/dw5xl_widescreen.cpp src/dw5xl_player_speed.cpp src/dw5xl_pc_settings.cpp src/dw5xl_main_menu.cpp src/dw5xl_region.cpp setup/wizard_console.cpp PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON SKIP_PRECOMPILE_HEADERS ON)
 # Lifted VU1 microprograms are translated from the game's own microcode (dw5xl_vu1lift, run by the launcher or
 # tools/regen.sh) into the ignored recomp/dw5xl/vu1/ folder. Game-derived: never committed. Without it,
 # VU1 microcode runs in the interpreter.
@@ -266,6 +278,9 @@ if(DW5XL_BUILD_TESTS)
     add_executable(dw5xl_setup_disc_test tests/setup_disc_test.cpp)
     target_link_libraries(dw5xl_setup_disc_test PRIVATE dw5xl_setup_core)
     add_test(NAME setup_disc COMMAND dw5xl_setup_disc_test)
+    add_executable(dw5xl_us_original_test tests/us_original_test.cpp)
+    target_link_libraries(dw5xl_us_original_test PRIVATE dw5xl_setup_core)
+    add_test(NAME us_original COMMAND dw5xl_us_original_test)
     add_executable(dw5xl_setup_build_test tests/setup_build_test.cpp)
     target_link_libraries(dw5xl_setup_build_test PRIVATE dw5xl_setup_core)
     add_test(NAME setup_build COMMAND dw5xl_setup_build_test)
@@ -294,9 +309,12 @@ if(DW5XL_BUILD_TESTS)
     add_executable(dw5xl_state_archive_test tests/state_archive_test.cpp)
     target_link_libraries(dw5xl_state_archive_test PRIVATE ps2_runtime)
     add_test(NAME state_archive COMMAND dw5xl_state_archive_test)
-    add_executable(dw5xl_allocator_contract_test tests/allocator_contract_test.cpp src/dw5xl_allocators.cpp)
+    add_executable(dw5xl_allocator_contract_test tests/allocator_contract_test.cpp src/dw5xl_allocators.cpp src/dw5xl_region.cpp)
     target_link_libraries(dw5xl_allocator_contract_test PRIVATE ps2_runtime)
     add_test(NAME allocator_contract COMMAND dw5xl_allocator_contract_test)
+    add_executable(dw5xl_player_speed_test tests/player_speed_test.cpp src/dw5xl_player_speed.cpp src/dw5xl_region.cpp)
+    target_link_libraries(dw5xl_player_speed_test PRIVATE ps2_runtime)
+    add_test(NAME player_speed COMMAND dw5xl_player_speed_test)
     add_executable(dw5xl_overlay_dispatch_test tests/overlay_dispatch_test.cpp)
     target_link_libraries(dw5xl_overlay_dispatch_test PRIVATE ps2_runtime)
     target_compile_options(dw5xl_overlay_dispatch_test PRIVATE ${DW5XL_ARCH_FLAGS})
@@ -364,7 +382,7 @@ if(DW5XL_BUILD_TESTS)
     target_link_libraries(dw5xl_vu0_macro_test PRIVATE ps2_runtime)
     target_compile_options(dw5xl_vu0_macro_test PRIVATE ${DW5XL_ARCH_FLAGS} ${DW5XL_STRICT_FP_FLAGS})
     add_test(NAME vu0_macro COMMAND dw5xl_vu0_macro_test)
-    if(DW5XL_BUILD_GAME) # these tests compile generated game functions
+    if(DW5XL_BUILD_GAME AND DW5XL_RELEASE STREQUAL "PAL") # these tests compile generated game functions by PAL name
     dw5xl_generated_function("${DW5XL_GENERATED_DIR}" "FUN_00144c70_0x144c70.cpp" DW5XL_POLL_SEMA_SOURCE)
     dw5xl_generated_function("${DW5XL_GENERATED_DIR}" "FUN_00110c78_0x110c78.cpp" DW5XL_GS_HELPER_SOURCE)
     dw5xl_generated_function("${DW5XL_GENERATED_DIR}" "FUN_001111d8_0x1111d8.cpp" DW5XL_GS_HELPER2_SOURCE)
@@ -390,6 +408,14 @@ if(DW5XL_BUILD_TESTS)
     target_compile_options(dw5xl_original_load_original_test PRIVATE ${DW5XL_ARCH_FLAGS})
     add_test(NAME original_load_original COMMAND dw5xl_original_load_original_test)
     endif()
+    if(PS2X_ENABLE_VULKAN_GS)
+        # DW5XL: texture dumps/replacements, PCSX2 names, GS memory copy (no GPU needed)
+        add_executable(dw5xl_texture_replace_test tests/texture_replace_test.cpp)
+        target_link_libraries(dw5xl_texture_replace_test PRIVATE ps2_runtime parallel-gs)
+        target_include_directories(dw5xl_texture_replace_test PRIVATE "${PS2RECOMP_DIR}/ps2xRuntime/src/lib/gs")
+        target_compile_options(dw5xl_texture_replace_test PRIVATE ${DW5XL_ARCH_FLAGS})
+        add_test(NAME texture_replace COMMAND dw5xl_texture_replace_test)
+    endif()
     add_executable(dw5xl_gif_squeeze_test tests/gif_squeeze_test.cpp)
     target_include_directories(dw5xl_gif_squeeze_test PRIVATE src)
     add_test(NAME gif_squeeze COMMAND dw5xl_gif_squeeze_test)
@@ -402,7 +428,7 @@ if(DW5XL_BUILD_TESTS)
     target_include_directories(dw5xl_back_button_test PRIVATE ../external/PS2Recomp/ps2xRuntime/include)
     target_compile_options(dw5xl_back_button_test PRIVATE ${DW5XL_ARCH_FLAGS})
     add_test(NAME back_button COMMAND dw5xl_back_button_test)
-    add_executable(dw5xl_disc_validation_test tests/disc_validation_test.cpp)
+    add_executable(dw5xl_disc_validation_test tests/disc_validation_test.cpp src/dw5xl_region.cpp)
     target_link_libraries(dw5xl_disc_validation_test PRIVATE ps2_runtime)
     target_include_directories(dw5xl_disc_validation_test PRIVATE "${PS2RECOMP_DIR}/ps2xRuntime/src/lib")
     target_compile_options(dw5xl_disc_validation_test PRIVATE ${DW5XL_ARCH_FLAGS})

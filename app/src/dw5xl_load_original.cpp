@@ -1,6 +1,8 @@
 // Installed-player convenience: keep the game's translated reader/setter and manual overlay flow.
+// PAL: the installer's extracted DW5 (SLES_533.39). US: a US DW5 disc image next to the game (SLUS_211.53).
 #include "dw5xl_load_original.h"
 #include "load_original.h"
+#include "dw5xl_region.h"
 #include "game_overrides.h"
 #include "ps2_runtime_macros.h"
 
@@ -9,8 +11,10 @@
 
 namespace {
 using namespace dw5xl::setup;
-constexpr uint32_t kSetter = 0x001AC6C0u, kReader = 0x001AC6D0u;
-constexpr uint32_t kMenuReturn = 0x00260688u;
+using dw5xl::region::Addr;
+// PAL addresses; dw5xl_region.h gives the running release's.
+constexpr Addr kSetter{0x001AC6C0u}, kReader{0x001AC6D0u};
+constexpr Addr kMenuReturn{0x00260688u};    // the main menu's call of the reader returns here
 std::filesystem::path dataDir;
 std::future<OriginalReadiness> check;
 OriginalReadiness readiness;
@@ -26,7 +30,7 @@ void reader(uint8_t *ram, R5900Context *ctx, PS2Runtime *runtime)
         // Run it with a private register context; the real caller sees only its ordinary reader result.
         auto setterContext = *ctx;
         SET_GPR_U64(&setterContext, 4, 1);
-        setterContext.pc = kSetter;
+        setterContext.pc = uint32_t(kSetter);
         originalSetter(ram, &setterContext, runtime);
     }
     if (firstMenu && menu) {
@@ -42,15 +46,30 @@ void reader(uint8_t *ram, R5900Context *ctx, PS2Runtime *runtime)
 }
 void install(PS2Runtime &runtime)
 {
-    if (dataDir.empty()) return;
+    if (dataDir.empty() && dw5xl::region::isUs()) {
+        // US release: the US Dynasty Warriors 5 disc as a disc image next to the game (the PAL installer's
+        // extracted DW5 does not apply). Only its directory, SYSTEM.CNF and executable are read: fast enough here.
+        const UsOriginal us = checkUsOriginal(PS2Runtime::getIoPaths().elfDirectory);
+        readiness = us.readiness;
+        if (readiness.allowed())
+            std::fprintf(stderr, "[dw5xl:disc] Dynasty Warriors 5 (US) found: %s (SLUS_211.53 sha256 %s)\n",
+                         us.image.string().c_str(), us.executableSha256.c_str());
+        else
+            std::fprintf(stderr, "[dw5xl:disc] no US Dynasty Warriors 5 disc image%s%s%s\n",
+                         us.image.empty() ? "" : " accepted: ", us.image.string().c_str(),
+                         us.note.empty() ? "" : (" (" + us.note + ")").c_str());
+        if (!readiness.allowed()) return;
+    }
+    else if (dataDir.empty()) return;
     // Complete the background disk check before runtime.run starts any game fields.
     // The menu reader never waits for host I/O, even on a slow disk.
     try { if (check.valid()) readiness = check.get(); }
-    catch (const std::exception &) { readiness = {}; }
-    if (runtime.memory().read32(kSetter) != 0x03E00008u ||
-        runtime.memory().read32(kSetter + 4) != 0xAF84868Cu ||
-        runtime.memory().read32(kReader) != 0x03E00008u ||
-        runtime.memory().read32(kReader + 4) != 0x8F82868Cu ||
+    catch (const std::exception &) { if (!dw5xl::region::isUs()) readiness = {}; }
+    if (!dw5xl::region::expect(runtime, kSetter.pal, 0x03E00008u) ||
+        !dw5xl::region::expect(runtime, kSetter.pal + 4, 0xAF84868Cu) ||
+        !dw5xl::region::expect(runtime, kReader.pal, 0x03E00008u) ||
+        !dw5xl::region::expect(runtime, kReader.pal + 4, 0x8F82868Cu) ||
+        !dw5xl::region::expect(runtime, kMenuReturn.pal - 8, 0x0C06B1B4u) ||   // jal kReader
         !runtime.hasFunction(kSetter) || !runtime.hasFunction(kReader)) {
         std::fprintf(stderr, "[dw5xl:disc] automatic Load Original declined: unexpected reader/setter\n");
         return;
@@ -73,3 +92,4 @@ void dw5xlStartOriginalCheck(const std::filesystem::path &data)
 }
 
 PS2_REGISTER_GAME_OVERRIDE("DW5XL automatic Load Original", "SLES_538.60", 0u, 0u, &install)
+PS2_REGISTER_GAME_OVERRIDE("DW5XL automatic Load Original", "SLUS_212.99", 0u, 0u, &install)

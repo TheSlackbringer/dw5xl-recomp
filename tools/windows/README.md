@@ -4,6 +4,16 @@ Status: prepared and checked on Linux only. The Windows build has not yet been c
 
 The Windows build uses the same compiler family and flags as Linux: clang (as `clang-cl`), Ninja and `lld-link`, Release, x86-64-v3, the Vulkan paraLLEl-GS renderer, and aggressive logs off. MSVC `cl.exe` is an untested fallback and does not produce bit-identical floating-point results.
 
+## Quick path (two scripts)
+
+1. In WSL2 (Ubuntu 24.04), in a checkout inside WSL such as `~/dw5xl`:
+   `tools/windows/prepare-from-wsl.sh --xl "/mnt/c/path/XL.iso" [--dw5 "/mnt/c/path/DW5.iso"] [--textures "/mnt/c/path/pack"]`
+   installs the Linux tools, generates the code from your disc and fills `C:\src\dw5xl` (`--dest` to change it).
+2. On Windows, with the prerequisites below installed: `powershell -ExecutionPolicy Bypass -File tools\windows\play-setup.ps1`
+   in `C:\src\dw5xl` builds `dw5xl.exe`, writes `Play DW5XL.cmd`, and prints the Steam settings for a controller.
+
+Both can be run again after an update. The rest of this page is the manual route.
+
 ## Prerequisites
 
 - Windows 10 1809 or later, or Windows 11, x64. The CPU must support AVX2/FMA/BMI2 (x86-64-v3, the same requirement as Linux). Install a current GPU driver with Vulkan support.

@@ -1,8 +1,10 @@
-// Native dispatch for separately compiled SLES_538.60 overlays.
+// Native dispatch for separately compiled SLES_538.60 / SLUS_212.99 overlays (addresses below are PAL ones;
+// dw5xl_region.h gives the running release's).
 // Original loader/finalizer code owns RAM copying, BSS and constructors.
 #include "runtime/state_archive.h"
 #include "game_overrides.h"
 #include "dw5xl_disc_validation.h"
+#include "dw5xl_region.h"
 #include "runtime/ee_scheduler.h"
 #include "ps2_runtime_macros.h"
 #include <string>
@@ -16,9 +18,10 @@ extern const RecompiledModule g_ps2Module_dw5xl_ovl01;
 extern const RecompiledModule g_ps2Module_dw5xl_ovl02;
 
 namespace {
-constexpr uint32_t kFinalizer=0x00100260u;
-constexpr uint32_t kQueueLoad=0x00145A50u;
-constexpr uint32_t kOverlayBase=0x0061A800u;
+using dw5xl::region::Addr;
+constexpr Addr kFinalizer{0x00100260u};
+constexpr Addr kQueueLoad{0x00145A50u};
+constexpr Addr kOverlayBase{0x0061A800u};
 std::array<dw5xl::overlays::SupportedImage,3> supportedOverlays={{
     {&g_ps2Module_dw5xl_ovl00,1u,{
         0x1c,0xb3,0x03,0xe3,0x89,0xc2,0x15,0x41,0x2c,0x3a,0x10,0x4e,0x26,0xb8,0xe4,0x3d,
@@ -30,6 +33,21 @@ std::array<dw5xl::overlays::SupportedImage,3> supportedOverlays={{
         0xdc,0x4a,0x89,0xaa,0xfa,0x44,0x2e,0x40,0xcd,0xcc,0x9c,0x25,0xd6,0x02,0x86,0xcc,
         0x05,0x9e,0x9e,0x05,0x68,0xf6,0xe2,0x70,0xf6,0x84,0x70,0x50,0x88,0xdc,0x17,0x27}}
 }};
+// The US release's overlays (SLUS_212.99 disc): same modules, other bytes, loaded at 0x619000.
+std::array<dw5xl::overlays::SupportedImage,3> supportedOverlaysUs={{
+    {&g_ps2Module_dw5xl_ovl00,1u,{
+        0x0e,0x60,0xab,0xb2,0x9f,0x5f,0x1c,0x7a,0xda,0x39,0x01,0x73,0x47,0xe4,0x63,0x6c,
+        0x1a,0xae,0xa9,0x5e,0x88,0x90,0x5a,0x2a,0xf3,0x47,0x95,0x4a,0x9f,0xc5,0x71,0x0d}},
+    {&g_ps2Module_dw5xl_ovl01,2u,{
+        0xc9,0x7f,0x3a,0xd1,0x34,0x4e,0x4c,0xbf,0xaa,0xa5,0x00,0xe3,0x72,0x48,0xb8,0x38,
+        0x24,0x5e,0x8a,0x34,0x4b,0x32,0xfc,0x85,0x95,0xcc,0x39,0xcb,0x4d,0x7d,0x02,0x46}},
+    {&g_ps2Module_dw5xl_ovl02,3u,{
+        0xea,0xb6,0x0c,0x9b,0x92,0xb7,0xd0,0x26,0x84,0x12,0x42,0xd7,0x69,0x45,0x94,0x25,
+        0x0e,0x18,0xf3,0xe0,0xc8,0x8b,0x9c,0xbb,0x96,0x6a,0x01,0xe7,0x7b,0xfd,0xa9,0x0b}}
+}};
+std::array<dw5xl::overlays::SupportedImage,3>& overlaysForRelease() {
+    return dw5xl::region::isUs()?supportedOverlaysUs:supportedOverlays;
+}
 PS2Runtime::RecompiledFunction originalFinalizer=nullptr;
 PS2Runtime::RecompiledFunction originalQueueLoad=nullptr;
 
@@ -164,7 +182,7 @@ void finalizeOverlay(uint8_t* ram,R5900Context* ctx,PS2Runtime* runtime) {
     }
     dw5xl::overlays::PreparedImage image;
     const char* error=nullptr;
-    if(!dw5xl::overlays::prepareLoadedImage(*runtime,ram,PS2_RAM_SIZE,base,size,supportedOverlays,image,error)) {
+    if(!dw5xl::overlays::prepareLoadedImage(*runtime,ram,PS2_RAM_SIZE,base,size,overlaysForRelease(),image,error)) {
         std::fprintf(stderr,"[dw5xl:overlay] refused activation: %s (loaded size=0x%x)\n",error,size);
         runtime->requestStop();
         return;
@@ -204,12 +222,15 @@ void entry_001c2530(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime) {
 }
 
 void installOverlays(PS2Runtime& runtime) {
-    if(runtime.memory().read32(kFinalizer)!=0x27BDFFB0u || !runtime.hasFunction(kFinalizer) ||
-       runtime.memory().read32(kQueueLoad)!=0x27BDFFA0u || !runtime.hasFunction(kQueueLoad)) {
+    if(!dw5xl::region::expect(runtime,kFinalizer.pal,0x27BDFFB0u) || !runtime.hasFunction(kFinalizer) ||
+       !dw5xl::region::expect(runtime,kQueueLoad.pal,0x27BDFFA0u) || !runtime.hasFunction(kQueueLoad)) {
         std::fprintf(stderr,"[dw5xl:overlay] declined: unexpected loader or finalizer\n");
         return;
     }
-    if(!prepareDiscHooks(runtime)) {
+    // Load Original checks the DW5 disc against the PAL release (SLES_533.39): its hooks are PAL only. On the US
+    // release the game's own disc check runs unchanged.
+    const bool discHooks=!dw5xl::region::isUs();
+    if(discHooks && !prepareDiscHooks(runtime)) {
         std::fprintf(stderr,"[dw5xl:disc] declined: disc-check entries unavailable\n");return;
     }
     // DW5XL (issue 027): no state in the middle of a Load Original disc check (its session spans EE yields).
@@ -222,8 +243,8 @@ void installOverlays(PS2Runtime& runtime) {
         if(a.saving()) if(const char* why=discCheckBlocker()) throw ps2x::StateError(why);
         if(a.loading()) discCheckSession.clear();
     });
-    supportedOverlays[2].module=&adaptedOvl02.descriptor;
-    for(const auto& image:supportedOverlays)
+    if(discHooks) supportedOverlays[2].module=&adaptedOvl02.descriptor;
+    for(const auto& image:overlaysForRelease())
         if(!runtime.registerCompiledModule(*image.module)) {
             std::fprintf(stderr,"[dw5xl:overlay] declined: invalid compiled module descriptor\n");
             return;
@@ -238,14 +259,15 @@ void installOverlays(PS2Runtime& runtime) {
         runtime.replaceFunction(kQueueLoad,originalQueueLoad);
         return;
     }
-    installDiscHooks(runtime);
-    if (runtime.memory().read32(0x001C2510u) == 0x8C830088u) {
-        runtime.replaceFunction(0x001C2510u, &entry_001c2510);
+    if(discHooks) installDiscHooks(runtime);
+    if (dw5xl::region::expect(runtime, 0x001C2510u, 0x8C830088u)) {
+        runtime.replaceFunction(dw5xl::region::at(0x001C2510u), &entry_001c2510);
     }
-    if (runtime.memory().read32(0x001C2530u) == 0x8C830088u) {
-        runtime.replaceFunction(0x001C2530u, &entry_001c2530);
+    if (dw5xl::region::expect(runtime, 0x001C2530u, 0x8C830088u)) {
+        runtime.replaceFunction(dw5xl::region::at(0x001C2530u), &entry_001c2530);
     }
     std::fprintf(stderr,"[dw5xl:overlay] installed verified OVL00/OVL01/OVL02 loader and finalizer hooks\n");
 }
 }
 PS2_REGISTER_GAME_OVERRIDE("DW5XL native overlays","SLES_538.60",0u,0u,&installOverlays)
+PS2_REGISTER_GAME_OVERRIDE("DW5XL native overlays","SLUS_212.99",0u,0u,&installOverlays)

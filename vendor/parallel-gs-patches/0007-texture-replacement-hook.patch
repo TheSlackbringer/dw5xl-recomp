@@ -1,0 +1,112 @@
+diff --git a/gs/gs_interface.cpp b/gs/gs_interface.cpp
+index f76c719..5b6604b 100644
+--- a/gs/gs_interface.cpp
++++ b/gs/gs_interface.cpp
+@@ -1702,7 +1702,24 @@ uint32_t GSInterface::drawing_kick_update_texture(FBFeedbackMode feedback_mode,
+ 		}
+ 
+ 		auto image = tracker.find_cached_texture(hasher.get());
+-		if (!image)
++		// DW5XL: a replacement takes the place of the decoded texture (see set_texture_replacement).
++		Vulkan::ImageHandle replacement;
++		if (!image && texture_replacement && long_term_cache_texture && desc.samples == 1 && desc.rect.levels == 1 &&
++		    !render_pass.is_potential_feedback && desc.rect.x == 0 && desc.rect.y == 0 &&
++		    desc.rect.width == (1u << uint32_t(desc.tex0.desc.TW)) && desc.rect.height == (1u << uint32_t(desc.tex0.desc.TH)))
++		{
++			replacement = texture_replacement(desc, registers.texa.bits);
++		}
++		if (!image && replacement)
++		{
++			image = replacement;
++			desc.hash = hasher.get();
++			// Registered like an uploaded texture, so a write to its pages drops it as usual.
++			tracker.register_cached_texture(state_tracker.tex.page_rects, desc.rect.levels, csa_mask,
++			                                render_pass.clut_instance, hasher.get(), image);
++			state_tracker.last_cpu_compatible_cache_TBP0 = UINT32_MAX;
++		}
++		else if (!image)
+ 		{
+ 			TRACE("CACHE IMAGE", desc);
+ 			desc.hash = hasher.get();
+@@ -1761,14 +1778,16 @@ uint32_t GSInterface::drawing_kick_update_texture(FBFeedbackMode feedback_mode,
+ 
+ 		TextureInfo info = {};
+ 		info.view = &image->get_view();
+-		info.info.sizes = vec4(float(width), float(height),
+-							   1.0f / float(info.view->get_view_width()),
+-							   1.0f / float(info.view->get_view_height()));
++		// A replacement image may be larger than the texture: coordinates stay those of the texture.
++		const bool replaced = (image->get_create_info().usage & kReplacementImageUsage) != 0;
++		const float view_width = replaced ? float(desc.rect.width) : float(info.view->get_view_width());
++		const float view_height = replaced ? float(desc.rect.height) : float(info.view->get_view_height());
++		info.info.sizes = vec4(float(width), float(height), 1.0f / view_width, 1.0f / view_height);
+ 
+ 		if (uint32_t(desc.clamp.desc.WMS) == CLAMPBits::CLAMP)
+ 		{
+ 			info.info.region.x = 0.0f;
+-			info.info.region.z = float(info.view->get_view_width()) - 1.0f;
++			info.info.region.z = view_width - 1.0f;
+ 		}
+ 		else if (uint32_t(desc.clamp.desc.WMS) == CLAMPBits::REGION_CLAMP)
+ 		{
+@@ -1779,7 +1798,7 @@ uint32_t GSInterface::drawing_kick_update_texture(FBFeedbackMode feedback_mode,
+ 		if (uint32_t(desc.clamp.desc.WMT) == CLAMPBits::CLAMP)
+ 		{
+ 			info.info.region.y = 0.0f;
+-			info.info.region.w = float(info.view->get_view_height()) - 1.0f;
++			info.info.region.w = view_height - 1.0f;
+ 		}
+ 		else if (uint32_t(desc.clamp.desc.WMT) == CLAMPBits::REGION_CLAMP)
+ 		{
+diff --git a/gs/gs_interface.hpp b/gs/gs_interface.hpp
+index cd8d2ad..860ae6d 100644
+--- a/gs/gs_interface.hpp
++++ b/gs/gs_interface.hpp
+@@ -14,6 +14,7 @@
+ #include <stddef.h>
+ #include <vector>
+ #include <type_traits>
++#include <functional>
+ 
+ namespace ParallelGS
+ {
+@@ -279,6 +280,15 @@ public:
+ 	// Optional interface if application wants to listen for these IRQ related events.
+ 	void set_signal_interface(SignalInterface *iface);
+ 
++	// DW5XL: texture replacement. Asked once per new long-term cached texture that covers the whole texture with a
++	// single level; the TEXA register is passed for 16/24-bit expansion. Returning an image (any size, RGBA8,
++	// VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL, usage including kReplacementImageUsage) uses it instead of decoding GS memory:
++	// it is sampled with the coordinates of the original texture, so a larger image only adds detail. Returning null
++	// keeps the original. The application keeps its images alive; they are never recycled for decoded textures.
++	static constexpr VkImageUsageFlags kReplacementImageUsage = VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT; // marks them
++	using TextureReplacementFn = std::function<Vulkan::ImageHandle (const TextureDescriptor &desc, uint64_t texa)>;
++	void set_texture_replacement(TextureReplacementFn fn) { texture_replacement = std::move(fn); }
++
+ 	// GIF payload format.
+ 	void gif_transfer(uint32_t path, const void *data, size_t size);
+ 
+@@ -321,6 +331,7 @@ public:
+ 	void read_transfer_fifo(void *data, uint32_t num_128b_words);
+ 
+ private:
++	TextureReplacementFn texture_replacement;
+ 	friend class PageTracker;
+ 	void flush(PageTrackerFlushFlags flags, FlushReason reason);
+ 	void sync_host_vram_page(uint32_t page_index, uint32_t block_mask);
+diff --git a/gs/gs_renderer.cpp b/gs/gs_renderer.cpp
+index c64e454..b911fd1 100644
+--- a/gs/gs_renderer.cpp
++++ b/gs/gs_renderer.cpp
+@@ -1307,7 +1307,10 @@ void GSRenderer::recycle_image_handle(Vulkan::ImageHandle image)
+ {
+ 	// Have to defer this until render pass is flushed, since an invalidate doesn't mean the texture is
+ 	// immune from reuse.
+-	if (Util::is_pow2(image->get_width()) && Util::is_pow2(image->get_height()) &&
++	// DW5XL: replacement images (sampled only, see GSInterface::set_texture_replacement) are owned by the
++	// application's cache; they are never reused for decoded textures.
++	if (!(image->get_create_info().usage & VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT) &&
++	    Util::is_pow2(image->get_width()) && Util::is_pow2(image->get_height()) &&
+ 	    image->get_width() <= 1024 && image->get_height() <= 1024)
+ 	{
+ 		recycled_image_handles.push_back(std::move(image));

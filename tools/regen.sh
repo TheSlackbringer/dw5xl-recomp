@@ -3,6 +3,14 @@
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 selection=${1:-all}
+# The disc in game/dw5xl decides the profile: PAL SLES_538.60 (recomp/dw5xl) or US SLUS_212.99 (recomp/dw5xl_us,
+# derived from the PAL one by tools/us/pal_to_us.py). Generated code goes to the same recomp/dw5xl/... folders.
+if [[ -f "$root/game/dw5xl/SLUS_212.99" && ! -f "$root/game/dw5xl/SLES_538.60" ]]; then
+    release=us; profiles=dw5xl_us; main_exe=SLUS_212.99; main_toml=dw5xl_us.toml
+else
+    release=pal; profiles=dw5xl; main_exe=SLES_538.60; main_toml=dw5xl.toml
+fi
+echo "Generating for the ${release^^} release ($main_exe)" >&2
 case "$selection" in
     main|ovl00|ovl01|ovl02|all) ;;
     *) echo 'Usage: tools/regen.sh [main|ovl00|ovl01|ovl02|all]' >&2; exit 2 ;;
@@ -10,11 +18,13 @@ esac
 regen() (
     local name=$1 profile config executable expected actual tmp
     if [[ "$name" == main ]]; then
-        profile=dw5xl
-        config="$root/recomp/$profile/dw5xl.toml"
-        executable=SLES_538.60
+        profile=$profiles
+        out_profile=dw5xl
+        config="$root/recomp/$profile/$main_toml"
+        executable=$main_exe
     else
-        profile="dw5xl/overlays/$name"
+        profile="$profiles/overlays/$name"
+        out_profile="dw5xl/overlays/$name"
         config="$root/recomp/$profile/$name.toml"
         case "$name" in
             ovl00) executable=OVL_00.BIN ;;
@@ -46,8 +56,8 @@ regen() (
         echo "Generation failed; see recomp/$profile/recomp.log" >&2
         return 1
     fi
-    mkdir -p "$root/recomp/$profile/output"
-    rsync -rc --delete --itemize-changes "$tmp/output/" "$root/recomp/$profile/output/" > "$tmp/changes.txt"
+    mkdir -p "$root/recomp/$out_profile/output"
+    rsync -rc --delete --itemize-changes "$tmp/output/" "$root/recomp/$out_profile/output/" > "$tmp/changes.txt"
     head -50 "$tmp/changes.txt"
  )
 cd "$root"
@@ -61,10 +71,19 @@ if [[ "$selection" == main || "$selection" == all ]]; then
     # Stop on input/translation errors rather than silently compiling stale lifted output.
     lifter="${DW5XL_VU1LIFT:-$root/app/build/dw5xl_vu1lift}"
     mkdir -p "$root/recomp/dw5xl/vu1" "$root/recomp/dw5xl/vu0"
-    "$lifter" --sharded "$root/game/dw5xl/SLES_538.60" "$root/recomp/dw5xl/vu1"
+    "$lifter" --sharded "$root/game/dw5xl/$main_exe" "$root/recomp/dw5xl/vu1"
     # Issue 025: the VU0 microprograms (VCALLMS) from the same executable, into recomp/dw5xl/vu0/.
-    "$lifter" --vu0 "$root/game/dw5xl/SLES_538.60" "$root/recomp/dw5xl/vu0/dw5xl_vu0_lifted.cpp"
+    "$lifter" --vu0 "$root/game/dw5xl/$main_exe" "$root/recomp/dw5xl/vu0/dw5xl_vu0_lifted.cpp"
     # Issue 009 v4.5: the disc's IOP modules into recomp/dw5xl/iop/ (build it first: --target dw5xl_ioplift; a new
     # folder needs a CMake re-configure before the game build picks it up).
-    "${DW5XL_IOPLIFT:-$root/app/build/dw5xl_ioplift}" "$root/game/dw5xl/MODULES" "$root/recomp/dw5xl/iop"
+    # The IOP module list is checked against the PAL disc's modules; on the US disc a mismatch only means the IOP
+    # code stays interpreted (slower sound/IO processor, same behaviour).
+    if ! "${DW5XL_IOPLIFT:-$root/app/build/dw5xl_ioplift}" "$root/game/dw5xl/MODULES" "$root/recomp/dw5xl/iop"; then
+        if [[ $release == us ]]; then
+            echo "US IOP modules differ from the PAL ones: IOP code stays interpreted" >&2
+            rm -rf -- "${root:?}/recomp/dw5xl/iop"
+        else
+            exit 1
+        fi
+    fi
 fi

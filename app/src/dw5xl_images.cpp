@@ -1,4 +1,4 @@
-// DW5XL (PAL SLES_538.60) native still-image decoding.
+// DW5XL (PAL SLES_538.60, US SLUS_212.99) native still-image decoding. Addresses below are PAL ones.
 //
 // The game decodes compressed still images (loading screens, backgrounds) with raw IPU IDEC
 // through a small queue: FUN_001f0a40(slot, image) builds a DMA tag for the image inside an
@@ -16,6 +16,7 @@
 // Archive frames start with the IPU_CTRL picture flags byte; IDEC data follows (QSC 1).
 #include "game_overrides.h"
 #include "ipu_idec.h"
+#include "dw5xl_region.h"
 #include "ps2_runtime.h"
 
 #include <cstdio>
@@ -26,8 +27,9 @@
 
 namespace
 {
-    constexpr uint32_t kQueueImage = 0x001F0A40u;
-    constexpr uint32_t kSlots = 0x005442F0u;
+    using dw5xl::region::Addr;
+    constexpr Addr kQueueImage{0x001F0A40u};   // PAL addresses; dw5xl_region.h gives the running release's
+    constexpr Addr kSlots{0x005442F0u};
     constexpr uint32_t kSlotStride = 0x50u;
     constexpr uint32_t kSlotCount = 16u;
     constexpr uint32_t kMaxMacroblocks = 64u * 64u; // 1024x1024
@@ -132,9 +134,9 @@ namespace
 
     void applyNativeImages(PS2Runtime &runtime)
     {
-        if (runtime.memory().read32(kQueueImage) != 0x27BDFFC0u || !runtime.hasFunction(kQueueImage))
+        if (!dw5xl::region::expect(runtime, kQueueImage.pal, 0x27BDFFC0u) || !runtime.hasFunction(kQueueImage))
         {
-            std::fprintf(stderr, "[dw5xl:ipu] declined: unexpected code at 0x%08x\n", kQueueImage);
+            std::fprintf(stderr, "[dw5xl:ipu] declined: unexpected code at 0x%08x\n", uint32_t(kQueueImage));
             return;
         }
         if (const std::string error = ipu::selfTest(); !error.empty())
@@ -148,3 +150,4 @@ namespace
 }
 
 PS2_REGISTER_GAME_OVERRIDE("DW5XL native IPU still images", "SLES_538.60", 0u, 0u, &applyNativeImages)
+PS2_REGISTER_GAME_OVERRIDE("DW5XL native IPU still images", "SLUS_212.99", 0u, 0u, &applyNativeImages)

@@ -15,6 +15,7 @@
 #include "runtime/state_archive.h"
 #include "game_overrides.h"
 #include "ps2_runtime.h"
+#include "dw5xl_region.h"
 #include "runtime/ps2_pad.h"
 #include "runtime/ee_scheduler.h"
 
@@ -25,13 +26,14 @@
 
 namespace
 {
-    constexpr uint32_t kDbcCreateSocket = 0x0012F678u; // libdbc: RPC 0x80001301
-    constexpr uint32_t kDbcLink = 0x0012F868u;         // libdbc: RPC 0x80001303
-    constexpr uint32_t kDbcSendData2 = 0x00130060u;    // libdbc: vibration data
-    constexpr uint32_t kDbcGetInfo = 0x00130368u;      // libdbc: RPC 0x8000131A
-    constexpr uint32_t kPad2GetSideA = 0x00130B58u;
-    constexpr uint32_t kPad2GetSideB = 0x00130BC0u;
-    constexpr uint32_t kSocketTable = 0x00367688u;     // SLES_538.60: 16 entries of 0x334
+    using dw5xl::region::Addr;                         // PAL addresses; dw5xl_region.h gives the running release's
+    constexpr Addr kDbcCreateSocket{0x0012F678u};      // libdbc: RPC 0x80001301
+    constexpr Addr kDbcLink{0x0012F868u};              // libdbc: RPC 0x80001303
+    constexpr Addr kDbcSendData2{0x00130060u};         // libdbc: vibration data
+    constexpr Addr kDbcGetInfo{0x00130368u};           // libdbc: RPC 0x8000131A
+    constexpr Addr kPad2GetSideA{0x00130B58u};
+    constexpr Addr kPad2GetSideB{0x00130BC0u};
+    constexpr Addr kSocketTable{0x00367688u};          // SLES_538.60: 16 entries of 0x334
     constexpr uint32_t kSocketStride = 0x334u;
     constexpr uint32_t kSocketCount = 16u;
     constexpr uint32_t kConnectedPorts = 1u;           // controller in port 1 only
@@ -175,14 +177,14 @@ namespace
             a.value(g_counter);
         });
         constexpr uint32_t expected[][2] = {
-            {kDbcCreateSocket, 0x27BDFF90u}, {kDbcLink, 0x27BDFFB0u},
-            {kDbcGetInfo, 0x27BDFF80u},      {kDbcSendData2, 0x27BDFF70u},
-            {kPad2GetSideA, 0x24030334u},    {kPad2GetSideB, 0x24030334u},
+            {kDbcCreateSocket.pal, 0x27BDFF90u}, {kDbcLink.pal, 0x27BDFFB0u},
+            {kDbcGetInfo.pal, 0x27BDFF80u},      {kDbcSendData2.pal, 0x27BDFF70u},
+            {kPad2GetSideA.pal, 0x24030334u},    {kPad2GetSideB.pal, 0x24030334u},
         };
         for (const auto &item : expected)
-            if (runtime.memory().read32(item[0]) != item[1] || !runtime.hasFunction(item[0]))
+            if (!dw5xl::region::expect(runtime, item[0], item[1]) || !runtime.hasFunction(dw5xl::region::at(item[0])))
             {
-                std::fprintf(stderr, "[dw5xl:pad2] declined: mismatch at 0x%08x\n", item[0]);
+                std::fprintf(stderr, "[dw5xl:pad2] declined: mismatch at 0x%08x\n", dw5xl::region::at(item[0]));
                 return;
             }
         g_socketPort.fill(-1);
@@ -197,3 +199,4 @@ namespace
 }
 
 PS2_REGISTER_GAME_OVERRIDE("DW5XL libpad2 host bridge", "SLES_538.60", 0u, 0u, &applyPad2Bridge)
+PS2_REGISTER_GAME_OVERRIDE("DW5XL libpad2 host bridge", "SLUS_212.99", 0u, 0u, &applyPad2Bridge)

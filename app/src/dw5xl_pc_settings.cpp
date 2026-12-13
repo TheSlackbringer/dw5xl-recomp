@@ -14,6 +14,8 @@
 #include "dw5xl_menu_assets.h"
 #include "ipu_idec.h"
 #include "dw5xl_pc_settings.h"
+#include "dw5xl_player_speed.h"
+#include "dw5xl_region.h"
 #include "dw5xl_widescreen.h"
 #include "dw5xl_main_menu.h"
 #include "imgui.h"
@@ -46,16 +48,19 @@ namespace {
 using namespace dw5xl::menu;
 using MImage = dw5xl::menu::Image;
 
-constexpr uint32_t kMenuContainerPtr = 0x0035B568u;   // the unpacked Options menu file (gp - 0x7408)
-constexpr uint32_t kListOpen = 0x002CB3A0u;           // Options list fade in (1) / out (0)
-constexpr uint32_t kTitle = 0x002CBB10u;              // screen title in/out: (slot, 1 = in)
-constexpr uint32_t kOffsetX = 0x001AD530u, kOffsetY = 0x001AD510u;   // SCREEN ADJUST: picture position get
-constexpr uint32_t kOffsetSet = 0x001AD470u, kOffsetApply = 0x001AD430u;
-constexpr uint32_t kAdjustDraw = 0x002C8FA0u;         // SCREEN ADJUST screen drawing (per frame)
-constexpr uint32_t kAdjustGuides = 0x002C90C0u;       // SCREEN ADJUST picture-position guides (per frame)
-constexpr uint32_t kButtonBar = 0x00264020u;          // button bar text (id, ...)
-constexpr uint32_t kBarStep = 0x00263DF0u;            // button bar, per frame: only while a menu screen is up
-constexpr uint32_t kMenuSound = 0x00149900u;          // menu sound (0, id): 0 cursor, 1 value changed, 3 confirm, 4 back
+using dw5xl::region::Addr;                            // PAL addresses; dw5xl_region.h gives the running release's
+constexpr Addr kMenuContainerPtr{0x0035B568u};        // the unpacked Options menu file (gp - 0x7408)
+constexpr Addr kListOpen{0x002CB3A0u};                // Options list fade in (1) / out (0)
+constexpr Addr kTitle{0x002CBB10u};                   // screen title in/out: (slot, 1 = in)
+constexpr Addr kOffsetX{0x001AD530u}, kOffsetY{0x001AD510u};   // SCREEN ADJUST: picture position get
+constexpr Addr kOffsetSet{0x001AD470u}, kOffsetApply{0x001AD430u};
+constexpr Addr kAdjustDraw{0x002C8FA0u};              // SCREEN ADJUST screen drawing (per frame)
+constexpr Addr kAdjustGuides{0x002C90C0u};            // SCREEN ADJUST picture-position guides (per frame)
+constexpr Addr kButtonBar{0x00264020u};               // button bar text (id, ...)
+constexpr Addr kBarStep{0x00263DF0u};                 // button bar, per frame: only while a menu screen is up
+constexpr Addr kMenuSound{0x00149900u};               // menu sound (0, id): 0 cursor, 1 value changed, 3 confirm, 4 back
+// The executable's small font, read from the file (PAL byte offsets; dw5xl_region.h gives the running release's).
+constexpr uint32_t kSmallFontGlyphs = 0x216230u, kSmallFontPalette = 0x215F90u;
 constexpr uint32_t kAdjustSlot = 3u;                  // SCREEN ADJUST's title slot argument
 constexpr uint32_t kAdjustBar = 0x27u, kSettingsBar = 5u;   // "Default / Adjust / Back" -> "Select / Change / Back"
 constexpr int kWordRow = 3;                           // SCREEN ADJUST's row in the word strip (sub-file 12)
@@ -550,7 +555,7 @@ void soundKeyOn(const ps2x::iop::Spu2KeyOn &keyOn)
 void install(PS2Runtime &runtime)
 {
     g_runtime = &runtime;
-    struct Hook { uint32_t address; std::array<uint32_t, 3> code; PS2Runtime::RecompiledFunction fn; };
+    struct Hook { Addr address; std::array<uint32_t, 3> code; PS2Runtime::RecompiledFunction fn; };
     const std::array<Hook, 11> hooks{{
         {kListOpen, {0x27bdffd0u, 0xffbf0020u, 0x7fb10010u}, &listOpen},
         {kTitle, {0x27bdffd0u, 0xffbf0020u, 0x7fb10010u}, &title},
@@ -566,8 +571,8 @@ void install(PS2Runtime &runtime)
     }};
     for (const Hook &h : hooks)
         for (int i = 0; i < 3; ++i)
-            if (runtime.memory().read32(h.address + 4u * i) != h.code[i] || !runtime.hasFunction(h.address)) {
-                std::fprintf(stderr, "[dw5xl:pc-settings] declined: unexpected code at 0x%08x\n", h.address);
+            if (!dw5xl::region::expect(runtime, h.address.pal + 4u * i, h.code[i]) || !runtime.hasFunction(h.address)) {
+                std::fprintf(stderr, "[dw5xl:pc-settings] declined: unexpected code at 0x%08x\n", uint32_t(h.address));
                 return;
             }
     for (size_t i = 0; i < hooks.size(); ++i) {
@@ -588,7 +593,7 @@ namespace {
 std::mutex g_mutex;
 Snapshot g_state;                                  // guarded by g_mutex
 std::atomic<bool> g_open{false};                   // the Options menu's screen is open
-constexpr int kValueCount[kRows] = {2, 3, 5, 2, 2, 3, kFovValues, 2, 0};
+constexpr int kValueCount[kRows] = {2, 3, 5, 2, 2, 3, kFovValues, 2, kC1Values, kRunValues, 0};
 }
 // DW5XL-DEBUG issue 023 3S: PS2X_PCSETTINGS_TRACE=1 logs opening, closing and every navigation input.
 bool trace() { static const bool on = [] { const char *v = std::getenv("PS2X_PCSETTINGS_TRACE"); return v && *v == '1'; }(); return on; }
@@ -617,8 +622,9 @@ bool input(Input in)
     std::lock_guard<std::mutex> lock(g_mutex);
     Snapshot &s = g_state;
     const Snapshot before = s;
-    int *value[kRows] = {&s.values.vsync, &s.values.resolution, &s.values.antiAliasing, &s.values.display, &s.values.showFps, &s.values.aspect, &s.values.fov, &s.values.sharpen, nullptr};
-    const int rows = s.page == PageMenu ? kMenuChoices : kPageRows;
+    int *value[kRows] = {&s.values.vsync, &s.values.resolution, &s.values.antiAliasing, &s.values.display, &s.values.showFps, &s.values.aspect, &s.values.fov, &s.values.sharpen,
+                         &s.values.c1Speed, &s.values.runSpeed, nullptr};
+    const int rows = s.page == PageMenu ? kMenuChoices : pageRows(s.page);
     int *current = s.page == PageMenu ? nullptr : value[kPages[s.page - 1][s.row]];
     const int count = s.page == PageMenu ? 0 : kValueCount[kPages[s.page - 1][s.row]];
     switch (in) {
@@ -631,7 +637,8 @@ bool input(Input in)
             const Values defaults;
             for (const Row row : kPages[s.page - 1])
                 if (value[row]) *value[row] = row == RowVsync ? defaults.vsync : row == RowScale ? defaults.resolution : row == RowAntiAliasing ? defaults.antiAliasing
-                    : row == RowDisplay ? defaults.display : row == RowShowFps ? defaults.showFps : row == RowAspect ? defaults.aspect : row == RowFov ? defaults.fov : defaults.sharpen;
+                    : row == RowDisplay ? defaults.display : row == RowShowFps ? defaults.showFps : row == RowAspect ? defaults.aspect : row == RowFov ? defaults.fov
+                    : row == RowC1Speed ? defaults.c1Speed : row == RowRunSpeed ? defaults.runSpeed : defaults.sharpen;
             s.changed = true;
         }
         break;
@@ -1062,19 +1069,23 @@ const std::array<std::pair<int, const char *>, 30> kWords{{{0, "SETTINGS"}, {1, 
     {12, "VIBRATION"}, {13, "BOW CONTROL"}, {14, "SETUP"}, {15, "SYSTEM"}, {16, "BGM VOLUME"}, {17, "SE VOLUME"},
     {18, "SOUND TEST"}, {19, "SAVE"}, {20, "LOAD"}, {22, "ENDING - WEI"}, {23, "ENDING - WU"}, {24, "ENDING - SHU"},
     {25, "ENDING - OTHER"}, {26, "OTHER"}, {27, "OPENING EDIT"}, {28, "VARIATIONS"}, {29, "REPEAT"}, {30, "PLAY"}, {31, "MAP EVENT"}}};
-const char *kLabels[8] = {"VSYNC", "RENDER SCALE", "ANTI-ALIASING", "DISPLAY", "SHOW FPS", "ASPECT RATIO", "FIELD OF VIEW", "SHARPEN"};
-const char *kPageLabels[2] = {"GRAPHICS", "DISPLAY"};
-const char *kPageHelp[2] = {"How the picture is drawn.", "How the picture is shown on your screen."};
+const char *kLabels[dw5xl::pcsettings::kLabelRows] = {"VSYNC", "RENDER SCALE", "ANTI-ALIASING", "DISPLAY", "SHOW FPS", "ASPECT RATIO", "FIELD OF VIEW", "SHARPEN",
+                                                     "C1 SPEED", "RUN SPEED"};
+const char *kPageLabels[3] = {"GRAPHICS", "DISPLAY", "GAMEPLAY"};
+const char *kPageHelp[3] = {"How the picture is drawn.", "How the picture is shown on your screen.", "How your character plays. Enemies and allies keep the game's speeds."};
 const char *kHelp[kRows] = {"Waits for each display refresh: no tearing.", "How much detail the game draws.",
                             "Smooths the edges of the picture.", "Plays in a window or fullscreen.",
                             "Shows the frame rate in the top left corner (also F2).",
-                            "The shape of the whole game. Choose your screen's shape; in battle you see more.", "How far you see in battle.", "Crisper edges, above 1X. Adds some grain.", "Restores this page's settings."};
+                            "The shape of the whole game. Choose your screen's shape; in battle you see more.", "How far you see in battle.", "Crisper edges, above 1X. Adds some grain.",
+                            "Charge attack 1 (Triangle from standing or running): its speed, hits included.",
+                            "Your character's running speed.", "Restores this page's settings."};
 constexpr uint32_t kScales[3] = {1, 2, 4}, kSamples[5] = {1, 2, 4, 8, 16};
 
 struct Tex { Texture2D t{}; int w = 0, h = 0; };      // w, h: the picture's size in its source texels
 struct Assets {
     bool tried = false, ok = false;
-    Tex label[8], pageLabel[2], pageHelp[2], labelDefault, onOff[2][2];          // onOff[ON/OFF][white/yellow]
+    Tex label[dw5xl::pcsettings::kLabelRows], pageLabel[3], pageHelp[3], labelDefault, onOff[2][2];   // onOff[ON/OFF][white/yellow]
+    Tex percent[dw5xl::pcsettings::kC1Values];        // 100 %..200 %: C1 SPEED and RUN SPEED (yellow)
     Tex aspect[dw5xl::widescreen::kAspects][2], fov[dw5xl::pcsettings::kFovValues];   // aspect: white / yellow
     Tex word[2][2];                                   // WINDOW / FULLSCREEN, white / yellow
     Tex number[2][5][2];                              // [resolution / anti-aliasing][value][white / yellow]
@@ -1116,7 +1127,8 @@ MImage smallImage(const std::vector<uint8_t> &exe, const std::string &text)
     std::vector<MImage> glyphs; std::vector<int> pens; int pen = 0;
     for (const char ch : text) {
         if (ch == ' ' || ch < 33 || ch > 126) { pen += 7; continue; }        // 5 game pixels at 0.75 per texel
-        const MImage g = decodeGlyph(exe.data() + 0x216230 + size_t(ch - 33) * 160, exe.data() + 0x215F90);
+        const MImage g = decodeGlyph(exe.data() + dw5xl::region::fileOffset(kSmallFontGlyphs) + size_t(ch - 33) * 160,
+                                     exe.data() + dw5xl::region::fileOffset(kSmallFontPalette));
         int x0 = 16, x1 = -1;
         for (int y = 0; y < 20; ++y) for (int x = 0; x < 16; ++x) if (g.at(x, y)[3] > 40) { x0 = std::min(x0, x); x1 = std::max(x1, x); }
         if (x1 < x0) { pen += 7; continue; }
@@ -1199,8 +1211,8 @@ void buildAssets()
         }
         return buildWord(ls, 9, 2, 4);
     };
-    for (int i = 0; i < 8; ++i) { const MImage w = word(kLabels[i]); if (!w.w) return fail(kLabels[i]); A.label[i] = upload(w); }
-    for (int i = 0; i < 2; ++i) { const MImage w = word(kPageLabels[i]); if (!w.w) return fail(kPageLabels[i]); A.pageLabel[i] = upload(w); }
+    for (int i = 0; i < dw5xl::pcsettings::kLabelRows; ++i) { const MImage w = word(kLabels[i]); if (!w.w) return fail(kLabels[i]); A.label[i] = upload(w); }
+    for (int i = 0; i < 3; ++i) { const MImage w = word(kPageLabels[i]); if (!w.w) return fail(kPageLabels[i]); A.pageLabel[i] = upload(w); }
     // Issue 027 v4: the MENU's rows and the state lists' words
     for (int i = 0; i < kMenuRows; ++i) { const MImage w = word(kMenuLabels[i]); if (!w.w) return fail(kMenuLabels[i]); A.menuLabel[i] = upload(w); }
     const char *listWords[4] = {"QUICK", "SLOT", "EMPTY", "UNDO LAST LOAD"};
@@ -1242,6 +1254,8 @@ void buildAssets()
     const char *aspects[dw5xl::widescreen::kAspects] = {"4:3", "16:9", "21:9"};
     for (int v = 0; v < dw5xl::widescreen::kAspects; ++v) { const MImage n = numberText(aspects[v]); A.aspect[v][0] = upload(n); A.aspect[v][1] = upload(tinted(n, k)); }
     for (int v = 0; v < dw5xl::pcsettings::kFovValues; ++v) A.fov[v] = upload(tinted(numberText(std::to_string(80 + v * 5) + "%"), k));
+    for (int v = 0; v < dw5xl::pcsettings::kC1Values; ++v)
+        A.percent[v] = upload(tinted(numberText(std::to_string(dw5xl::pcsettings::speedPercent(v)) + "%"), k));
     const MImage lines = decodeTim2(boot.data(), boot.size(), bootPics[0], 5);
     std::memcpy(A.line, lines.at(194, 305), 4);
     A.line[0] = uint8_t(A.line[0] * 112 / 128); A.line[1] = uint8_t(A.line[1] * 112 / 128); A.line[2] = uint8_t(A.line[2] * 112 / 128);
@@ -1287,10 +1301,10 @@ void buildAssets()
     A.emblem = upload(crop(decodeTim2(boot.data(), boot.size(), bootPics[0], 69), 96, 224, 104, 72));
     // the help lines in the small font of the executable (glyphs from '!' at 0x216230, palette 0x215F90)
     A.exe = readFile(PS2Runtime::getIoPaths().elfPath);
-    if (A.exe.size() < 0x216230 + 95 * 160) return;
+    if (dw5xl::region::fileOffset(kSmallFontGlyphs) == 0u || A.exe.size() < dw5xl::region::fileOffset(kSmallFontGlyphs) + 95 * 160) return;
     auto smallText = [&](const char *text) { return smallImage(A.exe, text); };
     for (int r = 0; r < kRows; ++r) A.help[r] = upload(smallText(kHelp[r]));
-    for (int i = 0; i < 2; ++i) A.pageHelp[i] = upload(smallText(kPageHelp[i]));
+    for (int i = 0; i < 3; ++i) A.pageHelp[i] = upload(smallText(kPageHelp[i]));
     const char *bar[3] = {"Select", "Change", "Back"};
     for (int i = 0; i < 3; ++i) A.barText[i] = upload(smallText(bar[i]));
     A.ok = true;
@@ -1480,6 +1494,8 @@ void applyChanges(const dw5xl::pcsettings::Snapshot &s)
     ps2x::settings::saveText("sharpen", s.values.sharpen == 0 ? "on" : "off");
     if (dw5xl::widescreen::aspect() != s.values.aspect) dw5xl::widescreen::setAspect(dw5xl::widescreen::Aspect(s.values.aspect));
     if (dw5xl::widescreen::fov() != 80 + s.values.fov * 5) dw5xl::widescreen::setFov(80 + s.values.fov * 5);
+    dw5xl::playerspeed::setC1(float(speedPercent(s.values.c1Speed)) / 100.0f);
+    dw5xl::playerspeed::setRun(float(speedPercent(s.values.runSpeed)) / 100.0f);
     clearChanged();
 }
 }
@@ -1522,6 +1538,12 @@ void drawOverlay()
         v.aspect = dw5xl::widescreen::aspect();
         v.fov = (dw5xl::widescreen::fov() - 80) / 5;
         v.sharpen = g_runtime->presentSharpen() ? 0 : 1;
+        const auto index = [](float speed, int count) {               // the nearest 5 % step
+            const int i = int(std::lround((speed - 1.0f) * 20.0f));
+            return std::clamp(i, 0, count - 1);
+        };
+        v.c1Speed = index(dw5xl::playerspeed::c1(), kC1Values);
+        v.runSpeed = index(dw5xl::playerspeed::run(), kRunValues);
         setValues(v);
         s = snapshot();
     }
@@ -1585,12 +1607,14 @@ void drawOverlay()
     const Tex &pageName = A.pageLabel[s.page - 1];     // which page, at the title's right
     image(dl, m, pageName, 490.0f - float(pageName.w), 26, float(pageName.w), 28);
     const auto &rows = kPages[s.page - 1];
-    const auto screenRow = [](int r) { return r == kPageRows - 1 ? r + 1 : r; };   // an empty row before DEFAULT
+    const int shownRows = pageRows(s.page);
+    const auto screenRow = [&](int r) { return r == shownRows - 1 ? r + 1 : r; };   // an empty row before DEFAULT
     image(dl, m, A.glow, 0, 100.0f + 34.0f * screenRow(s.row) - 2, 144, 32, IM_COL32(255, 208, 96, 128));
     int labelW = 0; for (const Tex &t : A.label) labelW = std::max(labelW, t.w);
     const float valueX = std::max(184.0f, 24.0f - 4.0f + float(labelW) + 14.0f);
-    const int values[8] = {s.values.vsync, s.values.resolution, s.values.antiAliasing, s.values.display, s.values.showFps, s.values.aspect, s.values.fov, s.values.sharpen};
-    for (int i = 0; i < kPageRows; ++i) {
+    const int values[dw5xl::pcsettings::kLabelRows] = {s.values.vsync, s.values.resolution, s.values.antiAliasing, s.values.display, s.values.showFps, s.values.aspect,
+                                                        s.values.fov, s.values.sharpen, s.values.c1Speed, s.values.runSpeed};
+    for (int i = 0; i < shownRows; ++i) {
         const Row r = rows[i];
         const float y = 100.0f + 34.0f * screenRow(i);
         const ImU32 labelTint = i == s.row ? IM_COL32_WHITE : IM_COL32(160, 160, 160, 255);
@@ -1598,8 +1622,8 @@ void drawOverlay()
         image(dl, m, A.label[r], 24 - 4, y, float(A.label[r].w), 28, labelTint);
         separator(dl, m, y + 27, 448, 496);
         float x = valueX;
-        if (r == RowFov) {                                             // one value at a time
-            const Tex &t = A.fov[values[r]];
+        if (r == RowFov || r == RowC1Speed || r == RowRunSpeed) {      // one value at a time
+            const Tex &t = r == RowFov ? A.fov[values[r]] : A.percent[values[r]];
             image(dl, m, t, x, y + 4, 12.0f * float(t.w) / 16.0f, 20);
             continue;
         }
@@ -1628,3 +1652,4 @@ void drawOverlay()
 }
 
 PS2_REGISTER_GAME_OVERRIDE("DW5XL PC SETTINGS in the Options menu", "SLES_538.60", 0u, 0u, &install)
+PS2_REGISTER_GAME_OVERRIDE("DW5XL PC SETTINGS in the Options menu", "SLUS_212.99", 0u, 0u, &install)

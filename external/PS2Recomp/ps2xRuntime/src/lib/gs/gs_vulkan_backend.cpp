@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "runtime/gs/gs_vulkan_backend.h"
 #include "gs_vulkan_scanout.h"
+#include "gs_texture_replace.h"
+#include "ps2_runtime.h"
 #include "runtime/gs/gs_cpu_backend.h"
 #include "runtime/gs/ps2_gs_memory.h"
 #include "runtime/state_archive.h"
@@ -52,6 +54,20 @@ struct GSVulkanBackend::Impl
     VulkanGsScanoutState scanoutState;
     std::array<uint64_t, 128> state{};
     std::array<bool, 128> valid{};
+    // DW5XL: texture dumps and replacements (null unless a textures folder or PS2X_TEXTURE_DUMP asks for them).
+    // Made at the game's first upload or draw: the backend exists before the program (and its serial) is loaded.
+    std::unique_ptr<ps2x::gs::GSTextureReplacer> textures;
+    bool texturesChecked = false;
+    void ensureTextures()
+    {
+        if (texturesChecked || PS2Runtime::getIoPaths().elfPath.empty()) return;
+        texturesChecked = true;
+        textures = ps2x::gs::GSTextureReplacer::createFromEnvironment();
+        if (textures)
+            gs.set_texture_replacement([this](const ParallelGS::TextureDescriptor &desc, uint64_t texa) {
+                return textures->lookup(device, desc.tex0.bits, texa);
+            });
+    }
     GSTransferCommand transfer{};
     GSTransferSnapshot transferState{};
     uint64_t uploadedBytes = 0;
@@ -200,6 +216,8 @@ struct GSVulkanBackend::Impl
     void submit(const GSPrimitiveBatch &b)
     {
         const auto &s = b.state; const auto &c = s.context;
+        ensureTextures();
+        if (textures) textures->memory().noteDraw(s);
         unsigned type = s.prim.type;
         if (type == GS_PRIM_TRISTRIP || type == GS_PRIM_TRIFAN) type = GS_PRIM_TRIANGLE;
         if (type == GS_PRIM_LINESTRIP) type = GS_PRIM_LINE;
@@ -274,6 +292,7 @@ void GSVulkanBackend::Initialize(uint8_t *vram, uint32_t size)
     if (!dst) throw std::runtime_error("Vulkan GS initial VRAM mapping failed");
     std::memcpy(dst, vram, vramBytes);
     m_impl->gs.end_vram_write(0, vramBytes);
+    if (m_impl->textures) m_impl->textures->memory().reset(vram);
     m_impl->gs.reset_context_state(); m_impl->valid.fill(false);
     m_impl->transfer = {}; m_impl->uploadedBytes = 0;
     m_impl->uploadTail.clear(); m_impl->fifo.clear(); m_impl->fifoRead = 0;
@@ -301,6 +320,8 @@ void GSVulkanBackend::BeginTransfer(const GSTransferCommand &c)
     auto lock = m_impl->access();
     auto &p = *m_impl;
     p.transfer = c; p.transferState = {}; p.transferState.direction = c.direction;
+    p.ensureTextures();
+    if (p.textures) p.textures->memory().beginTransfer(c);
     p.transferState.totalPixels = uint32_t(c.trxreg.rrw) * c.trxreg.rrh;
     p.transferState.x = c.trxpos.dsax; p.transferState.y = c.trxpos.dsay;
     p.uploadedBytes = 0; p.uploadTail.clear(); p.fifo.clear(); p.fifoRead = 0;
@@ -329,6 +350,7 @@ void GSVulkanBackend::UploadImage(const uint8_t *data, uint32_t bytes)
     if (p.transferState.direction != 0 || !p.transferState.totalPixels) return;
     const uint32_t bits = transferBits(p.transfer.bitbltbuf.dpsm);
     if (!bits || !p.transfer.trxreg.rrw) return;
+    if (p.textures) p.textures->memory().upload(data, bytes);
     p.uploadTail.insert(p.uploadTail.end(), data, data + bytes); p.uploadedBytes += bytes;
     p.transferState.copiedPixels = uint32_t(std::min<uint64_t>(p.transferState.totalPixels, p.uploadedBytes * 8u / bits));
     const bool complete = p.transferState.copiedPixels == p.transferState.totalPixels;
@@ -565,6 +587,7 @@ void GSVulkanBackend::SerializeState(ps2x::StateArchive &a)
         p.gs.get_priv_register_state() = priv;
         p.gs.clobber_register_state();
         std::memcpy(p.snapshot.data(), vram.data(), vramBytes);
+        if (p.textures) p.textures->memory().reset(vram.data());   // DW5XL: the loaded memory is the known state
         p.fifoRead = size_t(fifoRead);
         p.scanoutState.reset();
         p.fieldWeaver.reset();
