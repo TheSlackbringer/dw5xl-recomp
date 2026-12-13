@@ -18,6 +18,14 @@ These notices are reproduced unchanged from the modified runtime and must accomp
 
 These notices also remain at their original locations inside the runtime and in the corresponding vendored patches.
 
+## Other vendored code
+
+- [xxHash](https://github.com/Cyan4973/xxHash) v0.8.2, by Yann Collet: BSD 2-Clause; the license text is at the top of `external/PS2Recomp/ps2xRuntime/src/lib/gs/third_party/xxhash.h`. Used to name textures the way PCSX2 does.
+
+## Compatibility notes
+
+- Texture names follow [PCSX2](https://github.com/PCSX2/pcsx2)'s texture replacement naming (GPL-3.0) so PCSX2 texture packs can be used. The hashing in `gs_texture_replace.cpp` is written for this runtime from PCSX2's description of what it hashes; no PCSX2 source is copied.
+
 ## Build dependencies
 
 The build uses additional projects rather than vendoring their complete source into this top-level repository:

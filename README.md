@@ -16,6 +16,24 @@ A native PC port of **Dynasty Warriors 5: Xtreme Legends** for the PlayStation 2
 > [!IMPORTANT]
 > You need your own legal copy of **Dynasty Warriors 5: Xtreme Legends** (English PAL, `SLES_538.60`). Nothing from the game is in this repository or in its releases: no disc images, game executables, IRX modules, game assets or translated game code.
 
+## This fork: US disc and texture packs
+
+This fork adds two things to the upstream port:
+
+- **The US release** (`SLUS-21299`, *Dynasty Warriors 5 Xtreme Legends* NTSC-U) can be built and played, alongside the PAL one. The US profile in `recomp/dw5xl_us/` was derived from the PAL profile without a PAL disc: `tools/us/pal_to_us.py` finds where each PAL function and data block moved in the US program and checks the result (call targets, jump tables, copied SDK blocks, VU microcode checksums, the overrides' expected instructions). See [tools/us/README.md](tools/us/README.md). Load Original (the DW5 disc) stays PAL only for now.
+- **Texture dumping and replacement** with PCSX2's texture names, so a PCSX2 texture pack for the same disc can be dropped in. See [Texture packs](#texture-packs).
+
+The installer window (release builds) still knows only the PAL disc; the US disc builds with the developer steps in [BUILDING.md](BUILDING.md).
+
+## Texture packs
+
+Put the pack's files in `textures/<SERIAL>/replacements/` next to the game files (for the US disc: `game/dw5xl/textures/SLUS-21299/replacements/`; subfolders are fine), the folder PCSX2 uses. A different place can be set with `PS2X_TEXTURES=<folder>` (the serial folder goes inside it). The game logs how many replacements it found and each one it uses (`[gs:textures]`).
+
+- `PS2X_TEXTURE_DUMP=1` writes every texture the game uses to `textures/<SERIAL>/dumps/`, named the way the replacements are looked up: edit a dump (any size, for example 4x) and put it in `replacements/` with the same name.
+- Supported now: PNG replacements of whole textures without mipmaps. Not yet: DDS files, PCSX2's region (`-r...`) and mip-level (`-mip...`) names, and textures the game draws itself (render targets).
+- Replacements are sampled with the original texture's coordinates, so a larger image only adds detail; the game's own filtering, wrapping and clamping still apply.
+- Do not commit or redistribute texture packs or dumps: they are made from the game's art.
+
 ## Status
 
 **Beta: all modes work** — boot, menus, Legend/Musou/Free modes, the opening and event movies, music, voices and sound effects, saving and loading, and Load Original. We are still testing for bugs and performance, so expect rough edges: report them in [Issues](https://github.com/TheSlackbringer/dw5xl-recomp/issues).
