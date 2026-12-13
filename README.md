@@ -22,7 +22,7 @@ This fork adds three things to the upstream port:
 
 - **The US release** (`SLUS-21299`, *Dynasty Warriors 5 Xtreme Legends* NTSC-U) can be built and played, alongside the PAL one. The US profile in `recomp/dw5xl_us/` was derived from the PAL profile without a PAL disc: `tools/us/pal_to_us.py` finds where each PAL function and data block moved in the US program and checks the result (call targets, jump tables, copied SDK blocks, VU microcode checksums, the overrides' expected instructions). See [tools/us/README.md](tools/us/README.md). Load Original happens by itself on boot when a US *Dynasty Warriors 5* disc image (`SLUS-21153`) is next to the game: any `.iso` in `game/dw5xl/`, `game/`, or `game/dw5/`, or the file named by `PS2X_DW5_ISO`. The image is checked (its `SYSTEM.CNF` must boot `SLUS_211.53`, which must be a PS2 executable) but never copied or extracted; the log shows which image was used.
 - **Texture dumping and replacement** with PCSX2's texture names, so a PCSX2 texture pack for the same disc can be dropped in. See [Texture packs](#texture-packs).
-- **Faster player characters**: the characters the players control play C1 (charge attack 1, Triangle from standing or running) at 1.25x speed, so its hits land sooner, and run 20% faster. Enemies and allies keep the game's speeds. See [Player speed](#player-speed).
+- **Faster player characters**: the characters the players control play C1 (charge attack 1, Triangle from standing or running) at 1.25x speed, so its hits land sooner, and run 20% faster (PC SETTINGS -> GAMEPLAY). Enemies and allies keep the game's speeds. See [Player speed](#player-speed).
 
 The installer window (release builds) still knows only the PAL disc. To build for Windows from the US disc, use the two scripts in [tools/windows/README.md](tools/windows/README.md#quick-path-two-scripts) (WSL2 for the code generation, then a native Windows build).
 
@@ -37,7 +37,7 @@ Put the pack's files in `textures/<SERIAL>/replacements/` next to the game files
 
 ## Player speed
 
-Two values in `dw5xl.ini` (next to the game files); 1.00 is the game's own speed, values from 0.50 to 3.00 are accepted:
+PC SETTINGS has a **GAMEPLAY** page: **C1 SPEED** (100 % to 200 %, default 125 %) and **RUN SPEED** (100 % to 150 %, default 120 %), in 5 % steps; 100 % is the game's own speed and DEFAULT restores 125 % / 120 %. The values are kept in `dw5xl.ini`:
 
 ```
 player_c1_speed = 1.25
@@ -94,6 +94,7 @@ Gamepads work too. Holding the gamepad's **Back** (Select) button for ¾ of a se
 ### PC SETTINGS
 
 **PC SETTINGS** is in the game's Options menu (where the PS2's SCREEN ADJUST was), in the game's own style. It is also in the in-play menu (below).
+Its pages: **GRAPHICS** (render scale, anti-aliasing, sharpen, field of view), **DISPLAY** (window or fullscreen, aspect ratio, vsync, FPS counter) and **GAMEPLAY** (C1 speed and run speed for your character; see [Player speed](#player-speed)).
 
 ### In-play menu
 

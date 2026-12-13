@@ -1,5 +1,5 @@
 // Player-only speed changes: a faster C1 (charge attack 1) and a faster run, for the characters the players control.
-// Enemies and allies keep the game's speeds. Settings in dw5xl.ini:
+// Enemies and allies keep the game's speeds. Settings: PC SETTINGS -> GAMEPLAY, saved in dw5xl.ini:
 //   player_c1_speed  = 1.25   C1's animation speed, so its hits come out sooner too (1.00 = the game's)
 //   player_run_speed = 1.20   running speed (1.00 = the game's)
 //
@@ -22,11 +22,13 @@
 //     The override raises +0x278/+0x27C for that call only, so nothing else ever sees the changed value.
 //
 // PS2X_PLAYER_SPEED_TRACE=1 logs each move a player starts (DW5XL-DEBUG), to check which move C1 is.
+#include "dw5xl_player_speed.h"
 #include "dw5xl_region.h"
 #include "game_overrides.h"
 #include "ps2_runtime_macros.h"
 #include "runtime/ps2_settings.h"
 
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -48,7 +50,7 @@ constexpr int kFirstCommandMove = 150, kNothingQueued = 0x1FF;
 constexpr uint32_t kAirborne = 0x440u, kChargePress = 0x2u, kSpeedUp = 0x20000u;
 
 PS2Runtime::RecompiledFunction originalStartMove, originalAdvance, originalMove;
-float g_c1 = 1.25f, g_run = 1.20f;
+std::atomic<float> g_c1{1.25f}, g_run{1.20f};       // set by PC SETTINGS on the window thread
 bool g_trace = false;
 // The record whose animation FUN_00192560 is advancing, and what was queued: its own follow-on when nothing was.
 uint32_t g_advancing = 0;
@@ -91,7 +93,8 @@ void startMove(uint8_t *ram, R5900Context *ctx, PS2Runtime *runtime)
         else c1 = before < kFirstCommandMove && !(beforeFlags & kAirborne) && (commands & kChargePress);
     }
     g_inC1[player] = c1 ? record : 0u;
-    if (c1 && g_c1 != 1.0f) setReal(ram, record + 0x5Cu, real(ram, record + 0x5Cu) * g_c1);
+    const float c1Speed = g_c1.load(std::memory_order_relaxed);
+    if (c1 && c1Speed != 1.0f) setReal(ram, record + 0x5Cu, real(ram, record + 0x5Cu) * c1Speed);
     if (g_trace)
         std::fprintf(stderr, "[player-speed] P%d move %d -> %d%s commands=%08X step=%.3f%s\n", player + 1, before, id,
                      followOn ? " (follow-on)" : "", commands, real(ram, record + 0x5Cu), c1 ? " C1" : "");
@@ -112,13 +115,14 @@ void advance(uint8_t *ram, R5900Context *ctx, PS2Runtime *runtime)
 void move(uint8_t *ram, R5900Context *ctx, PS2Runtime *runtime)
 {
     const uint32_t record = getRegU32(ctx, 4);
-    if (g_run == 1.0f || playerOf(ram, record) < 0 || (word(ram, record + 0x1F0u) & kSpeedUp)) {
+    const float runSpeed = g_run.load(std::memory_order_relaxed);
+    if (runSpeed == 1.0f || playerOf(ram, record) < 0 || (word(ram, record + 0x1F0u) & kSpeedUp)) {
         originalMove(ram, ctx, runtime);
         return;
     }
     const float run = real(ram, record + 0x278u), other = real(ram, record + 0x27Cu);
-    setReal(ram, record + 0x278u, run * g_run);
-    setReal(ram, record + 0x27Cu, other * g_run);
+    setReal(ram, record + 0x278u, run * runSpeed);
+    setReal(ram, record + 0x27Cu, other * runSpeed);
     originalMove(ram, ctx, runtime);
     setReal(ram, record + 0x278u, run);                                   // the game never sees the raised value
     setReal(ram, record + 0x27Cu, other);
@@ -159,9 +163,33 @@ void install(PS2Runtime &runtime)
     runtime.replaceFunction(kStartMove, &startMove);
     runtime.replaceFunction(kAdvance, &advance);
     runtime.replaceFunction(kMove, &move);
-    std::fprintf(stderr, "[player-speed] installed: C1 x%.2f, run x%.2f (players only)\n", g_c1, g_run);
+    std::fprintf(stderr, "[player-speed] installed: C1 x%.2f, run x%.2f (players only)\n", double(g_c1.load()), double(g_run.load()));
+}
+float clampSpeed(float v) { return !std::isfinite(v) ? 1.0f : v < 0.5f ? 0.5f : v > 3.0f ? 3.0f : v; }
+void save(const char *key, float v)
+{
+    char text[16];
+    std::snprintf(text, sizeof(text), "%.2f", double(v));
+    ps2x::settings::saveText(key, text);
 }
 } // namespace
+
+namespace dw5xl::playerspeed {
+float c1() { return g_c1.load(std::memory_order_relaxed); }
+float run() { return g_run.load(std::memory_order_relaxed); }
+void setC1(float speed)
+{
+    speed = clampSpeed(speed);
+    if (speed == g_c1.exchange(speed)) return;
+    save("player_c1_speed", speed);
+}
+void setRun(float speed)
+{
+    speed = clampSpeed(speed);
+    if (speed == g_run.exchange(speed)) return;
+    save("player_run_speed", speed);
+}
+}
 
 PS2_REGISTER_GAME_OVERRIDE("DW5XL player speed", "SLES_538.60", 0u, 0u, &install)
 PS2_REGISTER_GAME_OVERRIDE("DW5XL player speed", "SLUS_212.99", 0u, 0u, &install)
