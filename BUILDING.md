@@ -17,6 +17,8 @@ bsdtar -xf "/path/to/your/XL-disc.iso" -C game/dw5xl
 
 `SLES_538.60`, `SYSTEM.CNF` and the overlay files must be in that directory. Optionally extract your original DW5 disc into `game/dw5/`, with `SLES_533.39` directly inside it. Keep all extracted assets; the executable alone is insufficient.
 
+For the **US disc** (`SLUS-21299`), extract it the same way into `game/dw5xl/` (so `SLUS_212.99` is there instead of `SLES_538.60`); `tools/regen.sh` and the build then pick the US profile (`recomp/dw5xl_us/`) by themselves. Load Original is PAL only, so there is no `game/dw5/` for the US disc.
+
 ### 2. Generate the native game code
 
 ```sh
@@ -67,7 +69,7 @@ The verbose per-function logging option is disabled here because it substantiall
 
 ```sh
 cd game/dw5xl
-PS2X_GS_BACKEND=vulkan ../../app/build/dw5xl ./SLES_538.60
+PS2X_GS_BACKEND=vulkan ../../app/build/dw5xl ./SLES_538.60    # US disc: ./SLUS_212.99
 ```
 
 In this developer setup, saves are stored in `game/dw5xl/mc0/` and settings in `game/dw5xl/dw5xl.ini`. Keep them when updating your build.

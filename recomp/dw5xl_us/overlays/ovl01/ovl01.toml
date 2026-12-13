@@ -1,0 +1,42 @@
+# US XL (derived from the PAL profile by tools/us/pal_to_us.py) OVL01 native module using the established overlay framework.
+# No header-derived clipping: callback code extends into the header's second extent.
+[general]
+input = "game/dw5xl/OVL_01.BIN"
+input_format = "raw"
+module_id = "dw5xl_ovl01"
+raw_base = 0x619000
+raw_code_offset = 0x80
+ghidra_output = "recomp/dw5xl_us/overlays/ovl01/ghidra_functions.code.csv"
+output = "recomp/dw5xl/overlays/ovl01/output"
+single_file_output = false
+# Preserve native unity groups while avoiding one on-disk file per function.
+output_file_batch_size = 64
+patch_syscalls = false
+patch_cop0 = true
+patch_cache = true
+stubs = []
+skip = []
+
+# Verified internal targets of original15-case dispatch64AAC4.
+entry_points = ["0x64A33C", "0x64A354", "0x64A384", "0x64A3B4", "0x64A3E4", "0x64A440", "0x64A448", "0x64A450", "0x64A458", "0x64A460", "0x64A468", "0x64A470"]
+
+[jump_tables]
+[[jump_tables.table]]
+address = "0x693FE0"
+entries = [
+  { index = 0, target = "0x64a484" },
+  { index = 1, target = "0x64a33c" },
+  { index = 2, target = "0x64a354" },
+  { index = 3, target = "0x64a384" },
+  { index = 4, target = "0x64a3b4" },
+  { index = 5, target = "0x64a3e4" },
+  { index = 6, target = "0x64a440" },
+  { index = 7, target = "0x64a448" },
+  { index = 8, target = "0x64a450" },
+  { index = 9, target = "0x64a458" },
+  { index = 10, target = "0x64a460" },
+  { index = 11, target = "0x64a468" },
+  { index = 12, target = "0x64a470" },
+  { index = 13, target = "0x64a478" },
+  { index = 14, target = "0x64a480" },
+]

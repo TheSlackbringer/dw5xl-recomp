@@ -4,6 +4,7 @@
 #include "vu1_translator.h"
 #include "../sha256.h"
 #include "vu1_inputs.h"
+#include "vu1_inputs_us.h"
 #include "vu1_timing.h"
 
 #include <algorithm>
@@ -1774,8 +1775,20 @@ DiscBins loadBins(const std::filesystem::path &elfPath, const Range *ranges, siz
 {
     const std::vector<uint8_t> elf = readFile(elfPath);
     const std::string actual = dw5xl::setup::sha256Hex(elf.data(), elf.size());
-    if (actual != kElfSha256)
-        fail("Unsupported PAL executable SHA256: " + actual);
+    // PAL (the offsets of vu1_inputs.h) or US (the same programs at the offsets of vu1_inputs_us.h)
+    const bool us = actual == kElfSha256Us;
+    if (actual != kElfSha256 && !us)
+        fail("Unsupported executable SHA256 (neither PAL SLES_538.60 nor US SLUS_212.99): " + actual);
+    const auto offsetOf = [us](const Chunk &chunk) -> uint32_t {
+        if (!us)
+            return chunk.offset;
+        for (const OffsetMove &m : kUsOffsets)
+            if (m.pal == chunk.offset && ((!m.source && !chunk.source) ||
+                                          (m.source && chunk.source && std::strcmp(m.source, chunk.source) == 0)))
+                return m.us;
+        fail("No US offset for a VU input chunk");
+        return 0;
+    };
     std::map<std::string, std::vector<uint8_t>> sources;
     auto source = [&](const char *name) -> const std::vector<uint8_t> & {
         if (!name)
@@ -1786,7 +1799,10 @@ DiscBins loadBins(const std::filesystem::path &elfPath, const Range *ranges, siz
             std::vector<uint8_t> blob = readFile(elfPath.parent_path() / name);
             const char *expected = nullptr;
             for (const auto &s : kSourceFiles)
-                if (std::strcmp(s.name, name) == 0)
+                if (!us && std::strcmp(s.name, name) == 0)
+                    expected = s.sha256;
+            for (const auto &s : kSourceFilesUs)
+                if (us && std::strcmp(s.name, name) == 0)
                     expected = s.sha256;
             if (!expected || dw5xl::setup::sha256Hex(blob.data(), blob.size()) != expected)
                 fail(std::string("Unsupported disc file SHA256: ") + name);
@@ -1805,11 +1821,12 @@ DiscBins loadBins(const std::filesystem::path &elfPath, const Range *ranges, siz
         {
             const Chunk &chunk = range.chunks[c];
             const std::vector<uint8_t> &src = source(chunk.source);
-            if (size_t(chunk.offset) + chunk.size > src.size() || size_t(chunk.pc) + chunk.size > image.size())
+            const uint32_t offset = offsetOf(chunk);
+            if (size_t(offset) + chunk.size > src.size() || size_t(chunk.pc) + chunk.size > image.size())
                 fail(std::string("Out-of-bounds VU input: ") + range.name);
             for (uint32_t i = 0; i < chunk.size; ++i)
             {
-                const uint8_t byte = src[chunk.offset + i];
+                const uint8_t byte = src[offset + i];
                 if (occupied[chunk.pc + i] && image[chunk.pc + i] != byte)
                     fail(std::string("Overlapping VU inputs disagree: ") + range.name);
                 image[chunk.pc + i] = byte;

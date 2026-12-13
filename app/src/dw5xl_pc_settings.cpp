@@ -14,6 +14,7 @@
 #include "dw5xl_menu_assets.h"
 #include "ipu_idec.h"
 #include "dw5xl_pc_settings.h"
+#include "dw5xl_region.h"
 #include "dw5xl_widescreen.h"
 #include "dw5xl_main_menu.h"
 #include "imgui.h"
@@ -46,16 +47,19 @@ namespace {
 using namespace dw5xl::menu;
 using MImage = dw5xl::menu::Image;
 
-constexpr uint32_t kMenuContainerPtr = 0x0035B568u;   // the unpacked Options menu file (gp - 0x7408)
-constexpr uint32_t kListOpen = 0x002CB3A0u;           // Options list fade in (1) / out (0)
-constexpr uint32_t kTitle = 0x002CBB10u;              // screen title in/out: (slot, 1 = in)
-constexpr uint32_t kOffsetX = 0x001AD530u, kOffsetY = 0x001AD510u;   // SCREEN ADJUST: picture position get
-constexpr uint32_t kOffsetSet = 0x001AD470u, kOffsetApply = 0x001AD430u;
-constexpr uint32_t kAdjustDraw = 0x002C8FA0u;         // SCREEN ADJUST screen drawing (per frame)
-constexpr uint32_t kAdjustGuides = 0x002C90C0u;       // SCREEN ADJUST picture-position guides (per frame)
-constexpr uint32_t kButtonBar = 0x00264020u;          // button bar text (id, ...)
-constexpr uint32_t kBarStep = 0x00263DF0u;            // button bar, per frame: only while a menu screen is up
-constexpr uint32_t kMenuSound = 0x00149900u;          // menu sound (0, id): 0 cursor, 1 value changed, 3 confirm, 4 back
+using dw5xl::region::Addr;                            // PAL addresses; dw5xl_region.h gives the running release's
+constexpr Addr kMenuContainerPtr{0x0035B568u};        // the unpacked Options menu file (gp - 0x7408)
+constexpr Addr kListOpen{0x002CB3A0u};                // Options list fade in (1) / out (0)
+constexpr Addr kTitle{0x002CBB10u};                   // screen title in/out: (slot, 1 = in)
+constexpr Addr kOffsetX{0x001AD530u}, kOffsetY{0x001AD510u};   // SCREEN ADJUST: picture position get
+constexpr Addr kOffsetSet{0x001AD470u}, kOffsetApply{0x001AD430u};
+constexpr Addr kAdjustDraw{0x002C8FA0u};              // SCREEN ADJUST screen drawing (per frame)
+constexpr Addr kAdjustGuides{0x002C90C0u};            // SCREEN ADJUST picture-position guides (per frame)
+constexpr Addr kButtonBar{0x00264020u};               // button bar text (id, ...)
+constexpr Addr kBarStep{0x00263DF0u};                 // button bar, per frame: only while a menu screen is up
+constexpr Addr kMenuSound{0x00149900u};               // menu sound (0, id): 0 cursor, 1 value changed, 3 confirm, 4 back
+// The executable's small font, read from the file (PAL byte offsets; dw5xl_region.h gives the running release's).
+constexpr uint32_t kSmallFontGlyphs = 0x216230u, kSmallFontPalette = 0x215F90u;
 constexpr uint32_t kAdjustSlot = 3u;                  // SCREEN ADJUST's title slot argument
 constexpr uint32_t kAdjustBar = 0x27u, kSettingsBar = 5u;   // "Default / Adjust / Back" -> "Select / Change / Back"
 constexpr int kWordRow = 3;                           // SCREEN ADJUST's row in the word strip (sub-file 12)
@@ -550,7 +554,7 @@ void soundKeyOn(const ps2x::iop::Spu2KeyOn &keyOn)
 void install(PS2Runtime &runtime)
 {
     g_runtime = &runtime;
-    struct Hook { uint32_t address; std::array<uint32_t, 3> code; PS2Runtime::RecompiledFunction fn; };
+    struct Hook { Addr address; std::array<uint32_t, 3> code; PS2Runtime::RecompiledFunction fn; };
     const std::array<Hook, 11> hooks{{
         {kListOpen, {0x27bdffd0u, 0xffbf0020u, 0x7fb10010u}, &listOpen},
         {kTitle, {0x27bdffd0u, 0xffbf0020u, 0x7fb10010u}, &title},
@@ -566,8 +570,8 @@ void install(PS2Runtime &runtime)
     }};
     for (const Hook &h : hooks)
         for (int i = 0; i < 3; ++i)
-            if (runtime.memory().read32(h.address + 4u * i) != h.code[i] || !runtime.hasFunction(h.address)) {
-                std::fprintf(stderr, "[dw5xl:pc-settings] declined: unexpected code at 0x%08x\n", h.address);
+            if (!dw5xl::region::expect(runtime, h.address.pal + 4u * i, h.code[i]) || !runtime.hasFunction(h.address)) {
+                std::fprintf(stderr, "[dw5xl:pc-settings] declined: unexpected code at 0x%08x\n", uint32_t(h.address));
                 return;
             }
     for (size_t i = 0; i < hooks.size(); ++i) {
@@ -1116,7 +1120,8 @@ MImage smallImage(const std::vector<uint8_t> &exe, const std::string &text)
     std::vector<MImage> glyphs; std::vector<int> pens; int pen = 0;
     for (const char ch : text) {
         if (ch == ' ' || ch < 33 || ch > 126) { pen += 7; continue; }        // 5 game pixels at 0.75 per texel
-        const MImage g = decodeGlyph(exe.data() + 0x216230 + size_t(ch - 33) * 160, exe.data() + 0x215F90);
+        const MImage g = decodeGlyph(exe.data() + dw5xl::region::fileOffset(kSmallFontGlyphs) + size_t(ch - 33) * 160,
+                                     exe.data() + dw5xl::region::fileOffset(kSmallFontPalette));
         int x0 = 16, x1 = -1;
         for (int y = 0; y < 20; ++y) for (int x = 0; x < 16; ++x) if (g.at(x, y)[3] > 40) { x0 = std::min(x0, x); x1 = std::max(x1, x); }
         if (x1 < x0) { pen += 7; continue; }
@@ -1287,7 +1292,7 @@ void buildAssets()
     A.emblem = upload(crop(decodeTim2(boot.data(), boot.size(), bootPics[0], 69), 96, 224, 104, 72));
     // the help lines in the small font of the executable (glyphs from '!' at 0x216230, palette 0x215F90)
     A.exe = readFile(PS2Runtime::getIoPaths().elfPath);
-    if (A.exe.size() < 0x216230 + 95 * 160) return;
+    if (dw5xl::region::fileOffset(kSmallFontGlyphs) == 0u || A.exe.size() < dw5xl::region::fileOffset(kSmallFontGlyphs) + 95 * 160) return;
     auto smallText = [&](const char *text) { return smallImage(A.exe, text); };
     for (int r = 0; r < kRows; ++r) A.help[r] = upload(smallText(kHelp[r]));
     for (int i = 0; i < 2; ++i) A.pageHelp[i] = upload(smallText(kPageHelp[i]));
@@ -1628,3 +1633,4 @@ void drawOverlay()
 }
 
 PS2_REGISTER_GAME_OVERRIDE("DW5XL PC SETTINGS in the Options menu", "SLES_538.60", 0u, 0u, &install)
+PS2_REGISTER_GAME_OVERRIDE("DW5XL PC SETTINGS in the Options menu", "SLUS_212.99", 0u, 0u, &install)

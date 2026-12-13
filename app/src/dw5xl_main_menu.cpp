@@ -4,6 +4,7 @@
 // scene loop goes to the main menu. So the in-play MENU's MAIN MENU row only has to answer that question "yes", and it
 // works exactly where the buttons work: the game keeps asking, or it does not listen there.
 #include "dw5xl_main_menu.h"
+#include "dw5xl_region.h"
 #include "game_overrides.h"
 #include "ps2_runtime_macros.h"
 #include "ps2_runtime.h"
@@ -13,9 +14,11 @@
 #include <cstdio>
 
 namespace {
-constexpr uint32_t kAskReset = 0x00141AA0u;    // returns the flag
-constexpr uint32_t kFrameEnd = 0x001425D0u;    // every game frame ends here; it also reads the pads
-constexpr uint32_t kMainMenu = 0x002605D0u;    // the main menu starts
+using dw5xl::region::Addr;
+// PAL addresses (comments above); dw5xl_region.h gives the running release's.
+constexpr Addr kAskReset{0x00141AA0u};    // returns the flag
+constexpr Addr kFrameEnd{0x001425D0u};    // every game frame ends here; it also reads the pads
+constexpr Addr kMainMenu{0x002605D0u};    // the main menu starts
 PS2Runtime::RecompiledFunction originalAskReset = nullptr, originalFrameEnd = nullptr, originalMainMenu = nullptr;
 std::atomic<bool> g_askedThisFrame{false}, g_request{false}, g_installed{false};
 std::atomic<unsigned> g_askedRecently{0};      // one bit per finished frame: some screens end two frames per question
@@ -53,11 +56,11 @@ void mainMenu(uint8_t *ram, R5900Context *ctx, PS2Runtime *runtime)
 
 void install(PS2Runtime &runtime)
 {
-    const struct { uint32_t address, word; } expected[] = {
-        {kAskReset, 0x03E00008u}, {kAskReset + 4, 0x8F828410u}, {kFrameEnd, 0x27BDFFE0u}, {kMainMenu, 0x27BDFFA0u}};
+    const struct { uint32_t pal, word; } expected[] = {
+        {kAskReset.pal, 0x03E00008u}, {kAskReset.pal + 4, 0x8F828410u}, {kFrameEnd.pal, 0x27BDFFE0u}, {kMainMenu.pal, 0x27BDFFA0u}};
     for (const auto &e : expected)
-        if (runtime.memory().read32(e.address) != e.word) {
-            std::fprintf(stderr, "[dw5xl:main-menu] declined: unexpected code at 0x%X\n", e.address);
+        if (runtime.memory().read32(dw5xl::region::at(e.pal)) != dw5xl::region::word(e.pal, e.word)) {
+            std::fprintf(stderr, "[dw5xl:main-menu] declined: unexpected code at 0x%X\n", dw5xl::region::at(e.pal));
             return;
         }
     originalAskReset = runtime.lookupFunction(kAskReset);
@@ -86,3 +89,4 @@ void requestReturn(PS2Runtime &runtime)
 }
 
 PS2_REGISTER_GAME_OVERRIDE("DW5XL main menu", "SLES_538.60", 0u, 0u, &install)
+PS2_REGISTER_GAME_OVERRIDE("DW5XL main menu", "SLUS_212.99", 0u, 0u, &install)

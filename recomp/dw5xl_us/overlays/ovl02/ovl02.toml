@@ -1,0 +1,45 @@
+# US XL (derived from the PAL profile by tools/us/pal_to_us.py) Load Original module. Disc verification is replaced only in this module's app-owned dispatch descriptor.
+[general]
+input = "game/dw5xl/OVL_02.BIN"
+input_format = "raw"
+module_id = "dw5xl_ovl02"
+raw_base = 0x619000
+raw_code_offset = 0x80
+ghidra_output = "recomp/dw5xl_us/overlays/ovl02/ghidra_functions.code.csv"
+output = "recomp/dw5xl/overlays/ovl02/output"
+single_file_output = false
+# Preserve native unity groups while avoiding one on-disk file per function.
+output_file_batch_size = 64
+patch_syscalls = false
+patch_cop0 = true
+patch_cache = true
+stubs = []
+skip = []
+entry_points = ["0x63AFD0", "0x6394D0", "0x6369B0", "0x637D30", "0x634C10", "0x635710", "0x6360C0", "0x62DD60", "0x619080", "0x61F220",
+  # Explicit dispatcher entries: standalone inherited loop-tail functions can
+  # reach these verified switch arms through runtime indirect dispatch.
+  "0x636708", "0x63671C", "0x636738", "0x636760", "0x63677C", "0x6368B8", "0x6368F4",
+  "0x62DB84", "0x62DB94", "0x62DB9C"]
+[jump_tables]
+[[jump_tables.table]]
+address = "0x63E930"
+entries = [
+  { index = 0, target = "0x62db84" },
+  { index = 1, target = "0x62db84" },
+  { index = 2, target = "0x62db94" },
+  { index = 3, target = "0x62db9c" },
+  { index = 4, target = "0x62db84" },
+  { index = 5, target = "0x62db84" },
+  { index = 6, target = "0x62db84" },
+]
+[[jump_tables.table]]
+address = "0x63EDF0"
+entries = [
+  { index = 0, target = "0x636708" },
+  { index = 1, target = "0x63671c" },
+  { index = 2, target = "0x636738" },
+  { index = 3, target = "0x636760" },
+  { index = 4, target = "0x63677c" },
+  { index = 5, target = "0x6368b8" },
+  { index = 6, target = "0x6368f4" },
+]

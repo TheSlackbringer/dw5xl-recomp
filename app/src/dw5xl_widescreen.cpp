@@ -1,5 +1,6 @@
 // Issue 047: widescreen. Native overrides around the game's camera, view volume and 2D queue; see dw5xl_widescreen.h.
 #include "dw5xl_widescreen.h"
+#include "dw5xl_region.h"
 #include "dw5xl_gif_squeeze.h"
 #include "game_overrides.h"
 #include "ps2_runtime_macros.h"
@@ -14,27 +15,29 @@
 
 namespace {
 using dw5xl::widescreen::Aspect;
-constexpr uint32_t kCamera = 0x001469D0u;        // rebuilds one camera's matrices
-constexpr uint32_t kViewAngle = 0x001474E0u;     // the view angle for the view volume FUN_00198880, its only caller
-constexpr uint32_t kScene = 0x001C4320u;         // draws one battle picture: 3D, then FUN_0013ED70, HUD, fades
-constexpr uint32_t k2dStart = 0x0013ED70u, kFades = 0x001C8B70u;
-constexpr uint32_t k2dStartReturn = 0x001C4420u, kFadesReturn = 0x001C4438u;   // their calls in kScene
-constexpr uint32_t kPause = 0x001C51C0u;         // the battle's pause menu, a full-screen 2D screen with its own loop
-constexpr uint32_t kBattleEnd = 0x00141990u, kBattleEndReturn = 0x001C42A8u;   // its call when the battle loop ends
-constexpr uint32_t kQueue = 0x00113478u;         // adds a ready packet to the display list
+using dw5xl::region::Addr;
+// PAL addresses; dw5xl_region.h gives the running release's.
+constexpr Addr kCamera{0x001469D0u};        // rebuilds one camera's matrices
+constexpr Addr kViewAngle{0x001474E0u};     // the view angle for the view volume FUN_00198880, its only caller
+constexpr Addr kScene{0x001C4320u};         // draws one battle picture: 3D, then FUN_0013ED70, HUD, fades
+constexpr Addr k2dStart{0x0013ED70u}, kFades{0x001C8B70u};
+constexpr Addr k2dStartReturn{0x001C4420u}, kFadesReturn{0x001C4438u};   // their calls in kScene
+constexpr Addr kPause{0x001C51C0u};         // the battle's pause menu, a full-screen 2D screen with its own loop
+constexpr Addr kBattleEnd{0x00141990u}, kBattleEndReturn{0x001C42A8u};   // its call when the battle loop ends
+constexpr Addr kQueue{0x00113478u};         // adds a ready packet to the display list
 // Each camera's matrices, 0x40 apart (written by kCamera).
-constexpr uint32_t kViewport = 0x004740E0u, kProjection = 0x004743E0u, kScreen = 0x00474560u;
-constexpr uint32_t kGsRangeClip = 0x00473F60u, kWideClip = 0x00473DE0u;
-constexpr uint32_t kBufferIndex = 0x70003F80u;   // which of the two display lists the game is writing
-constexpr uint32_t kAllocate = 0x0013EB70u, kFree = 0x0013EA50u;   // the game's heap: (alignment, size) and (block)
-constexpr uint32_t kHeapRoot = 0x0036B160u;      // its first block header: +4 next, +8 the block, +12 size; 0 = free block
+constexpr Addr kViewport{0x004740E0u}, kProjection{0x004743E0u}, kScreen{0x00474560u};
+constexpr Addr kGsRangeClip{0x00473F60u}, kWideClip{0x00473DE0u};
+constexpr Addr kBufferIndex{0x70003F80u};   // which of the two display lists the game is writing
+constexpr Addr kAllocate{0x0013EB70u}, kFree{0x0013EA50u};   // the game's heap: (alignment, size) and (block)
+constexpr Addr kHeapRoot{0x0036B160u};      // its first block header: +4 next, +8 the block, +12 size; 0 = free block
 constexpr uint32_t kCopyBytes = 128u * 1024u;    // room for one picture's HUD packets
 constexpr uint32_t kCopiesHeader = 64u;          // the block starts with kCopiesMark, so a loaded state's block is found
 constexpr char kCopiesMark[8] = {'D', 'W', '5', 'W', 'I', 'D', 'E', '1'};
 constexpr int kCameras = 6;
-constexpr uint32_t kCameraAngles = 0x004737B8u;  // two floats averaged to the view angle in degrees, 0x100 per camera
-constexpr uint32_t kStageObjectCheck = 0x0019C140u, kDrawCharacter = 0x001A8210u;   // DW5XL-DEBUG: what PS2X_WIDESCREEN_TRACE counts
-constexpr uint32_t kMathConstants[2] = {0x00330180u, 0x003301D8u};                  // DW5XL-DEBUG: the view must not change these
+constexpr Addr kCameraAngles{0x004737B8u};  // two floats averaged to the view angle in degrees, 0x100 per camera
+constexpr Addr kStageObjectCheck{0x0019C140u}, kDrawCharacter{0x001A8210u};   // DW5XL-DEBUG: what PS2X_WIDESCREEN_TRACE counts
+constexpr Addr kMathConstants[2] = {{0x00330180u}, {0x003301D8u}};                  // DW5XL-DEBUG: the view must not change these
 
 constexpr float kFactors[dw5xl::widescreen::kAspects] = {1.0f, 0.75f, 0.5625f};
 constexpr float kShapes[dw5xl::widescreen::kAspects] = {4.0f / 3.0f, 16.0f / 9.0f, 21.0f / 9.0f};
@@ -269,13 +272,13 @@ void queue(uint8_t *ram, R5900Context *ctx, PS2Runtime *runtime)
 
 void install(PS2Runtime &runtime)
 {
-    const struct { uint32_t address, word; } expected[] = {
-        {kCamera, 0x27BDFE40u}, {kViewAngle, 0x3C030047u}, {kScene, 0x27BDFFF0u}, {k2dStart, 0x27BDFFA0u}, {kFades, 0x27BDFFD0u},
-        {kPause, 0x27BDFFE0u}, {kBattleEnd, 0x27BDFFD0u}, {kQueue, 0x27BDFF90u}, {kAllocate, 0x27BDFFE0u}, {kFree, 0x10800045u},
-        {k2dStartReturn - 8, 0x0C04FB5Cu}, {kFadesReturn - 8, 0x0C0722DCu}, {kBattleEndReturn - 8, 0x0C050664u}};
+    const struct { uint32_t pal, word; } expected[] = {
+        {kCamera.pal, 0x27BDFE40u}, {kViewAngle.pal, 0x3C030047u}, {kScene.pal, 0x27BDFFF0u}, {k2dStart.pal, 0x27BDFFA0u}, {kFades.pal, 0x27BDFFD0u},
+        {kPause.pal, 0x27BDFFE0u}, {kBattleEnd.pal, 0x27BDFFD0u}, {kQueue.pal, 0x27BDFF90u}, {kAllocate.pal, 0x27BDFFE0u}, {kFree.pal, 0x10800045u},
+        {k2dStartReturn.pal - 8, 0x0C04FB5Cu}, {kFadesReturn.pal - 8, 0x0C0722DCu}, {kBattleEndReturn.pal - 8, 0x0C050664u}};
     for (const auto &e : expected)
-        if (runtime.memory().read32(e.address) != e.word) {
-            std::fprintf(stderr, "[widescreen] declined: unexpected code at 0x%X\n", e.address);
+        if (!dw5xl::region::expect(runtime, e.pal, e.word)) {
+            std::fprintf(stderr, "[widescreen] declined: unexpected code at 0x%X\n", dw5xl::region::at(e.pal));
             return;
         }
     originalCamera = runtime.lookupFunction(kCamera);
@@ -330,3 +333,4 @@ void setFov(int percent)
 } // namespace dw5xl::widescreen
 
 PS2_REGISTER_GAME_OVERRIDE("DW5XL widescreen", "SLES_538.60", 0u, 0u, &install)
+PS2_REGISTER_GAME_OVERRIDE("DW5XL widescreen", "SLUS_212.99", 0u, 0u, &install)

@@ -3,6 +3,7 @@
 // contract separate from generic runtime clients and their heap ownership.
 #include "game_overrides.h"
 #include "ps2_runtime.h"
+#include "dw5xl_region.h"
 
 #include <array>
 #include <cstdio>
@@ -11,10 +12,12 @@
 
 namespace
 {
-constexpr uint32_t kErrnoAccessor = 0x001066F0u;
-constexpr uint32_t kCurrentContextPointer = 0x0030F000u;
+using dw5xl::region::Addr;
+// PAL addresses; dw5xl_region.h gives the running release's.
+constexpr Addr kErrnoAccessor{0x001066F0u};
+constexpr Addr kCurrentContextPointer{0x0030F000u};
 constexpr uint32_t kOutOfMemory = 12u;
-constexpr std::array<uint32_t, 4> kEntries{0x00105148u, 0x00107808u, 0x00107B58u, 0x00107E50u};
+constexpr std::array<Addr, 4> kEntries{{{0x00105148u}, {0x00107808u}, {0x00107B58u}, {0x00107E50u}}};
 
 uint32_t readWord(const uint8_t *ram, uint32_t address)
 {
@@ -80,11 +83,11 @@ void applyAllocationContract(PS2Runtime &runtime)
     // Verify the original accessor that establishes this context location.
     // Reject the whole adapter if any required entry is missing.
     if (!runtime.hasFunction(kErrnoAccessor) ||
-        runtime.memory().read32(kErrnoAccessor) != 0x3C030031u ||
-        runtime.memory().read32(kErrnoAccessor + 4u) != 0x03E00008u ||
-        runtime.memory().read32(kErrnoAccessor + 8u) != 0x8C62F000u)
+        !dw5xl::region::expect(runtime, kErrnoAccessor.pal, 0x3C030031u) ||
+        !dw5xl::region::expect(runtime, kErrnoAccessor.pal + 4u, 0x03E00008u) ||
+        !dw5xl::region::expect(runtime, kErrnoAccessor.pal + 8u, 0x8C62F000u))
         return;
-    for (uint32_t entry : kEntries)
+    for (const Addr &entry : kEntries)
         if (!runtime.hasFunction(entry))
             return;
 
@@ -97,4 +100,6 @@ void applyAllocationContract(PS2Runtime &runtime)
 } // namespace
 
 PS2_REGISTER_GAME_OVERRIDE("DW5XL allocator error state", "SLES_538.60", 0u, 0u,
+                           &applyAllocationContract)
+PS2_REGISTER_GAME_OVERRIDE("DW5XL allocator error state", "SLUS_212.99", 0u, 0u,
                            &applyAllocationContract)
