@@ -17,7 +17,6 @@ Ghidra, pitfalls), `notes/PROJECT_SETUP.md` (setup, builds). History only: `note
 - **Every spec opens with what the player gets.** Every status report starts with how far the player is from having it.
 - **Smallest playable piece first,** behind a setting where there is a choice. The switch or installer step that
   brings it to players comes before refinements.
-- **After three amendments to a spec, stop** and check the goal with the user.
 - **Player reports come first:** a GitHub report gets a spec or a drafted reply within days (the user posts it). A
   player who can't start the game comes before internal work.
 - **One issue in active work at a time.** Finish its last step (check, commit, merge question) before starting another.
