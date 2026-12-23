@@ -1,0 +1,37 @@
+Keep 1:1 copies of supersampled pictures on the native pixel grid
+
+With smooth sprites (0006) a nearest-filtered sprite that copies a picture the GPU drew, texel for pixel, left the
+pixel grid. triangle_setup maps such a copy sample to sample (TEX_SAMPLE_MAPPING_BIT), which needs every sample of a
+pixel to read the same texel. Off the grid, with the usual half-texel UVs, half of the samples read the next texel at
+their own sample index: the fine rows and columns came out in the wrong order at 2x and 4x. The US version of DW5XL
+copies its 512x224 battle picture to the screen this way (PAL scales its picture there, so it never showed).
+Such copies are snapped again, as without 0006; other sprites are unchanged.
+
+Applies on top of 0001 to 0006 (DW5XL issue 068).
+
+diff --git a/gs/gs_interface.cpp b/gs/gs_interface.cpp
+--- a/gs/gs_interface.cpp
++++ b/gs/gs_interface.cpp
+@@ -2701,7 +2701,21 @@
+ 		// textured sprites that do not read the frame they draw to (depth resets and full-screen copies do).
+ 		const bool picture = registers.prim.desc.TME != 0 &&
+ 		                     uint32_t(ctx.tex0.desc.TBP0) != ctx.frame.desc.FBP * PGS_BLOCKS_PER_PAGE;
+-		if (!smooth_sprites || !picture)
++		// A 1:1 copy of a picture drawn at the output scale stays on the grid too: triangle_setup.comp then copies
++		// sample to sample (TEX_SAMPLE_MAPPING_BIT), and off the grid part of a pixel's samples would read the next
++		// pixel, which scrambles the fine rows and columns (DW5XL issue 068: the US game's copy to the screen).
++		bool sample_copy = false;
++		if (picture && (prim_attr.tex & TEX_PER_SAMPLE_BIT) != 0)
++		{
++			const ivec2 dist = muglm::abs(ivec2(pos[1].pos) - ivec2(pos[0].pos));
++			const ivec2 uv_delta = muglm::abs(ivec2(attr[1].uv) - ivec2(attr[0].uv));
++			const bool nearest = (prim_attr.tex & TEX_SAMPLER_MAG_LINEAR_BIT) == 0;
++			const bool same_size = uv_delta.x <= dist.x + 1 && uv_delta.y <= dist.y + 1 &&
++			                       (uv_delta.x >= dist.x - PGS_SUBPIXELS || uv_delta.y >= dist.y - PGS_SUBPIXELS);
++			sample_copy = (prim_attr.tex & TEX_SAMPLE_MAPPING_BIT) != 0 ||
++			              (nearest && ((prim_attr.state & (1u << STATE_BIT_PERSPECTIVE)) != 0 || same_size));
++		}
++		if (!smooth_sprites || !picture || sample_copy)
+ 		{
+ 			prim_attr.state |= 1u << STATE_BIT_SNAP_RASTER;
+ 			prim_attr.state |= 1u << STATE_BIT_SNAP_ATTRIBUTE;

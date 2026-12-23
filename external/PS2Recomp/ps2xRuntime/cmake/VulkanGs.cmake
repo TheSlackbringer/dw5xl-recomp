@@ -18,9 +18,12 @@ if(PS2X_ENABLE_VULKAN_GS)
     string(FIND "${PS2X_PARALLEL_GS_UBERSHADER}" "issue 009 v4.3" PS2X_PARALLEL_GS_CLAMP_PATCHED)
     # DW5XL: and pictures at the output scale (issue 047).
     string(FIND "${PS2X_PARALLEL_GS_INTERFACE}" "set_smooth_sprites" PS2X_PARALLEL_GS_SMOOTH_PATCHED)
+    # DW5XL: and 1:1 copies on the pixel grid (issue 068).
+    file(READ "${PS2X_PARALLEL_GS_SOURCE_DIR}/gs/gs_interface.cpp" PS2X_PARALLEL_GS_SOURCE)
+    string(FIND "${PS2X_PARALLEL_GS_SOURCE}" "bool sample_copy" PS2X_PARALLEL_GS_COPY_PATCHED)
     if(PS2X_PARALLEL_GS_PATCHED EQUAL -1 OR PS2X_PARALLEL_GS_SPRITE_PATCHED EQUAL -1 OR
        PS2X_PARALLEL_GS_FIELDS_PATCHED EQUAL -1 OR PS2X_PARALLEL_GS_CLAMP_PATCHED EQUAL -1 OR
-       PS2X_PARALLEL_GS_SMOOTH_PATCHED EQUAL -1)
+       PS2X_PARALLEL_GS_SMOOTH_PATCHED EQUAL -1 OR PS2X_PARALLEL_GS_COPY_PATCHED EQUAL -1)
         message(FATAL_ERROR "paraLLEl-GS checkout lacks vendor/parallel-gs-patches; apply them with: git -C <checkout> apply <repo>/vendor/parallel-gs-patches/*.patch")
     endif()
     set(PARALLEL_GS_STANDALONE ON CACHE BOOL "" FORCE)
