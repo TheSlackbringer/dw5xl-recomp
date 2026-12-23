@@ -1,4 +1,5 @@
 // Installed-player convenience: keep the game's translated reader/setter and manual overlay flow.
+#include "dw5xl_release.h"
 #include "dw5xl_load_original.h"
 #include "load_original.h"
 #include "game_overrides.h"
@@ -7,10 +8,12 @@
 #include <cstdio>
 #include <future>
 
+using dw5xl::palUs;
+
 namespace {
 using namespace dw5xl::setup;
-constexpr uint32_t kSetter = 0x001AC6C0u, kReader = 0x001AC6D0u;
-constexpr uint32_t kMenuReturn = 0x00260688u;
+constexpr uint32_t kSetter = palUs(0x001AC6C0u, 0x001ABEC0u), kReader = palUs(0x001AC6D0u, 0x001ABED0u);
+constexpr uint32_t kMenuReturn = palUs(0x00260688u, 0x0025EF28u);
 std::filesystem::path dataDir;
 std::future<OriginalReadiness> check;
 OriginalReadiness readiness;
@@ -72,4 +75,4 @@ void dw5xlStartOriginalCheck(const std::filesystem::path &data)
     }
 }
 
-PS2_REGISTER_GAME_OVERRIDE("DW5XL automatic Load Original", "SLES_538.60", 0u, 0u, &install)
+PS2_REGISTER_GAME_OVERRIDE("DW5XL automatic Load Original", DW5XL_SERIAL, 0u, 0u, &install)

@@ -23,28 +23,31 @@ struct Scratch {
 };
 }
 namespace {
+// Places inside the disc check: its return addresses and the entry it yields to, for the disc this build is for.
+constexpr uint32_t kFirstPoll=palUs(0x637F24u,0x636724u),kYieldEntry=palUs(0x637F08u,0x636708u);
+constexpr uint32_t kNextPoll=palUs(0x637F40u,0x636740u),kReadyPoll=palUs(0x637F68u,0x636768u);
 int delegateCalls=0;
 void delegate(uint8_t*,R5900Context* ctx,PS2Runtime*) {++delegateCalls;finishDiscCall(ctx,77);}
 void guestDiscCheck(uint8_t* ram,R5900Context* ctx,PS2Runtime* runtime) {
  if(ctx->pc==kDiscCheck) {
-  SET_GPR_U32(ctx,31,0x637F24);discStatus(ram,ctx,runtime);
+  SET_GPR_U32(ctx,31,kFirstPoll);discStatus(ram,ctx,runtime);
   require(getRegU32(ctx,2)==1,"original first poll sees tray open");
   SET_GPR_U32(ctx,29,discCheckSession.stack-0x1b0);
-  ctx->pc=0x637F08;return; // EE dispatcher yields to this internal alias.
+  ctx->pc=kYieldEntry;return; // EE dispatcher yields to this internal alias.
  }
- SET_GPR_U32(ctx,31,0x637F40);discStatus(ram,ctx,runtime);
+ SET_GPR_U32(ctx,31,kNextPoll);discStatus(ram,ctx,runtime);
  require(getRegU32(ctx,2)==0,"original next poll sees tray closed");
- SET_GPR_U32(ctx,31,0x637F68);discReady(ram,ctx,runtime);
+ SET_GPR_U32(ctx,31,kReadyPoll);discReady(ram,ctx,runtime);
  require(getRegU32(ctx,2)==2,"original readiness state advances");
  SET_GPR_U32(ctx,29,discCheckSession.stack);
  SET_GPR_U32(ctx,31,discCheckSession.returnPc);
  finishDiscCall(ctx,0); // Authentic cancellation leaves original caller in charge.
 }
-const RecompiledModuleEntry checkRows[]={{kDiscCheck,guestDiscCheck},{0x637F08,guestDiscCheck}};
+const RecompiledModuleEntry checkRows[]={{kDiscCheck,guestDiscCheck},{kYieldEntry,guestDiscCheck}};
 }
-extern const RecompiledModule g_ps2Module_dw5xl_ovl00={"test00",0x61A800,0x28000,checkRows,2};
-extern const RecompiledModule g_ps2Module_dw5xl_ovl01={"test01",0x61A800,0x28000,checkRows,2};
-extern const RecompiledModule g_ps2Module_dw5xl_ovl02={"test02",0x61A800,0x28000,checkRows,2};
+extern const RecompiledModule g_ps2Module_dw5xl_ovl00={"test00",kOverlayBase,0x28000,checkRows,2};
+extern const RecompiledModule g_ps2Module_dw5xl_ovl01={"test01",kOverlayBase,0x28000,checkRows,2};
+extern const RecompiledModule g_ps2Module_dw5xl_ovl02={"test02",kOverlayBase,0x28000,checkRows,2};
 int main(){try{
  Scratch scratch;
  const std::array<uint8_t,32> abc={0xba,0x78,0x16,0xbf,0x8f,0x01,0xcf,0xea,0x41,0x41,0x40,0xde,0x5d,0xae,0x22,0x23,
@@ -79,13 +82,13 @@ int main(){try{
  require(checkRuntime.activateCompiledModule("test02"),"activate check fixture");
  checkContext.pc=kDiscCheck;SET_GPR_U32(&checkContext,4,0);SET_GPR_U32(&checkContext,29,0x10000);SET_GPR_U32(&checkContext,31,0x1234);
  checkImportedDisc(unusedRam,&checkContext,&checkRuntime);
- require(discCheckSession.runtime==&checkRuntime&&checkContext.pc==0x637F08,"verification scope survives a yielded original routine");
+ require(discCheckSession.runtime==&checkRuntime&&checkContext.pc==kYieldEntry,"verification scope survives a yielded original routine");
  R5900Context other{};SET_GPR_U32(&other,31,0x500000);discReady(unusedRam,&other,&checkRuntime);
  require(getRegU32(&other,2)==77&&delegateCalls==1,"unrelated callers delegate during check");
  checkImportedDisc(unusedRam,&checkContext,&checkRuntime);
  require(!discCheckSession.runtime&&checkContext.pc==0x1234&&getRegU32(&checkContext,2)==0,"original cancellation clears scope and returns zero");
  require(checkRuntime.activateCompiledModule("test00"),"activate noncheck overlay");
- SET_GPR_U32(&other,31,0x637F68);discReady(unusedRam,&other,&checkRuntime);
+ SET_GPR_U32(&other,31,kReadyPoll);discReady(unusedRam,&other,&checkRuntime);
  require(getRegU32(&other,2)==77&&delegateCalls==2,"same PC in other overlay delegates");
  std::cout<<"disc validation and module isolation passed\n";return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

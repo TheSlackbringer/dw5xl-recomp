@@ -12,6 +12,7 @@
 //   +0x04 u32 connected               +0x1C     data, then the button profile
 // DualShock2 analog report (18 bytes, profile 0xFFFFFFFF): buttons (active low),
 // RX RY LX LY, then pressures R L U D Tri Cir Cross Sq L1 R1 L2 R2.
+#include "dw5xl_release.h"
 #include "runtime/state_archive.h"
 #include "game_overrides.h"
 #include "ps2_runtime.h"
@@ -23,6 +24,8 @@
 #include <cstdio>
 #include <cstring>
 
+using dw5xl::palUs;
+
 namespace
 {
     constexpr uint32_t kDbcCreateSocket = 0x0012F678u; // libdbc: RPC 0x80001301
@@ -31,7 +34,7 @@ namespace
     constexpr uint32_t kDbcGetInfo = 0x00130368u;      // libdbc: RPC 0x8000131A
     constexpr uint32_t kPad2GetSideA = 0x00130B58u;
     constexpr uint32_t kPad2GetSideB = 0x00130BC0u;
-    constexpr uint32_t kSocketTable = 0x00367688u;     // SLES_538.60: 16 entries of 0x334
+    constexpr uint32_t kSocketTable = palUs(0x00367688u, 0x00365D88u);     // 16 entries of 0x334
     constexpr uint32_t kSocketStride = 0x334u;
     constexpr uint32_t kSocketCount = 16u;
     constexpr uint32_t kConnectedPorts = 1u;           // controller in port 1 only
@@ -196,4 +199,4 @@ namespace
     }
 }
 
-PS2_REGISTER_GAME_OVERRIDE("DW5XL libpad2 host bridge", "SLES_538.60", 0u, 0u, &applyPad2Bridge)
+PS2_REGISTER_GAME_OVERRIDE("DW5XL libpad2 host bridge", DW5XL_SERIAL, 0u, 0u, &applyPad2Bridge)

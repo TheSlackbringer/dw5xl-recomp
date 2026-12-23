@@ -14,7 +14,8 @@ public:
  void Submit(const GSPrimitiveBatch&) override {} void LoadClut(const GSTex0Reg&,const GSTexClutReg&) override {}
  void BeginTransfer(const GSTransferCommand&) override {} void UploadImage(const uint8_t*,uint32_t) override {}
  void Flush() override {} void TextureFlush() override {} void Sync(GSSyncReason) override {}
- PresentationFrame Present(const GSPresentationRequest&) override { return frame; }
+ GSPresentationRequest asked;
+ PresentationFrame Present(const GSPresentationRequest& request) override { asked=request; return frame; }
  bool ClearFramebuffer(const GSContext&,uint32_t) override {return false;}
  uint32_t ConsumeLocalToHostBytes(uint8_t*,uint32_t) override {return 0;}
  uint32_t ReadVram(uint32_t,uint32_t,uint32_t,uint32_t,uint32_t) const override {return 0;}
@@ -47,6 +48,12 @@ int main() {try {
    size_t p=(size_t(y)*w+x)*4;check(out[p]==uint8_t(x)&&out[p+1]==uint8_t(y)&&out[p+2]==uint8_t(x^y)&&out[p+3]==255,"packing crosses old640 width boundary correctly");
   }
  }
+ // Issue 068: the TV mode the game set decides PAL or NTSC, not the picture's height (a US movie is 448 lines high).
+ const auto pal=[&](bool looksPal){gs.latchHostPresentationFrame();return backend->asked.isPal(looksPal);};
+ check(pal(true)&&!pal(false),"no mode set yet: the picture's height decides");
+ gs.setVideoMode(0);check(!pal(true)&&!pal(false),"NTSC game: a full-height picture is still NTSC");
+ gs.setVideoMode(1);check(pal(true)&&pal(false),"PAL game: PAL");
+ check(gs.captureFieldScanoutRequest(7).isPal(false),"field reads carry the mode too");
  backend->frame=makeFrame(1280,511,1280*4,640,512);backend->frame.pixels.pop_back();gs.latchHostPresentationFrame();
  std::vector<uint8_t> out;uint32_t w=9,h=9;check(!gs.copyLatchedHostPresentationFrame(out,w,h)&&out.empty()&&w==0&&h==0,"truncated wider frame rejected");
  gs.reset();check(!gs.copyLatchedHostPresentationFrame(out,w,h),"reset clears prior-scale presentation");

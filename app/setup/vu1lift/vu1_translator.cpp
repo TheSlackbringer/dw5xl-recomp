@@ -4,6 +4,7 @@
 #include "vu1_translator.h"
 #include "../sha256.h"
 #include "vu1_inputs.h"
+#include "vu1_inputs_us.h"
 #include "vu1_timing.h"
 
 #include <algorithm>
@@ -1762,6 +1763,37 @@ std::vector<uint8_t> readFile(const std::filesystem::path &path)
     return {std::istreambuf_iterator<char>(in), {}};
 }
 
+// The discs whose VU programs we know. The program list holds PAL's offsets; another disc has the same programs a
+// fixed distance further on in each of its files.
+struct Disc
+{
+    const char *elfSha256;
+    std::vector<SourceFile> files;
+    std::vector<UsShift> shifts;
+
+    uint32_t offsetOf(const Chunk &chunk) const
+    {
+        const std::string file = chunk.source ? chunk.source : "";
+        int64_t distance = 0;
+        for (const UsShift &shift : shifts) // in rising order: the last one that applies counts
+            if (file == (shift.source ? shift.source : "") && chunk.offset >= shift.fromOffset)
+                distance = shift.distance;
+        return static_cast<uint32_t>(chunk.offset + distance);
+    }
+};
+
+const Disc &discOf(const std::string &elfSha256)
+{
+    static const Disc discs[] = {
+        {kElfSha256, {std::begin(kSourceFiles), std::end(kSourceFiles)}, {}},
+        {kUsElfSha256, {std::begin(kUsSourceFiles), std::end(kUsSourceFiles)}, {std::begin(kUsShifts), std::end(kUsShifts)}}};
+    for (const Disc &disc : discs)
+        if (elfSha256 == disc.elfSha256)
+            return disc;
+    fail("Unsupported executable SHA256, neither the PAL nor the US disc's: " + elfSha256);
+    return discs[0];
+}
+
 struct DiscBins
 {
     std::map<std::string, std::vector<uint8_t>> bins, covered;
@@ -1773,9 +1805,7 @@ DiscBins loadBins(const std::filesystem::path &elfPath, const Range *ranges, siz
                   bool ownDigest)
 {
     const std::vector<uint8_t> elf = readFile(elfPath);
-    const std::string actual = dw5xl::setup::sha256Hex(elf.data(), elf.size());
-    if (actual != kElfSha256)
-        fail("Unsupported PAL executable SHA256: " + actual);
+    const Disc &disc = discOf(dw5xl::setup::sha256Hex(elf.data(), elf.size()));
     std::map<std::string, std::vector<uint8_t>> sources;
     auto source = [&](const char *name) -> const std::vector<uint8_t> & {
         if (!name)
@@ -1785,7 +1815,7 @@ DiscBins loadBins(const std::filesystem::path &elfPath, const Range *ranges, siz
         {
             std::vector<uint8_t> blob = readFile(elfPath.parent_path() / name);
             const char *expected = nullptr;
-            for (const auto &s : kSourceFiles)
+            for (const auto &s : disc.files)
                 if (std::strcmp(s.name, name) == 0)
                     expected = s.sha256;
             if (!expected || dw5xl::setup::sha256Hex(blob.data(), blob.size()) != expected)
@@ -1805,11 +1835,12 @@ DiscBins loadBins(const std::filesystem::path &elfPath, const Range *ranges, siz
         {
             const Chunk &chunk = range.chunks[c];
             const std::vector<uint8_t> &src = source(chunk.source);
-            if (size_t(chunk.offset) + chunk.size > src.size() || size_t(chunk.pc) + chunk.size > image.size())
+            const uint32_t offset = disc.offsetOf(chunk);
+            if (size_t(offset) + chunk.size > src.size() || size_t(chunk.pc) + chunk.size > image.size())
                 fail(std::string("Out-of-bounds VU input: ") + range.name);
             for (uint32_t i = 0; i < chunk.size; ++i)
             {
-                const uint8_t byte = src[chunk.offset + i];
+                const uint8_t byte = src[offset + i];
                 if (occupied[chunk.pc + i] && image[chunk.pc + i] != byte)
                     fail(std::string("Overlapping VU inputs disagree: ") + range.name);
                 image[chunk.pc + i] = byte;

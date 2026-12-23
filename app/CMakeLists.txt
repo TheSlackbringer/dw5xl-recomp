@@ -1,5 +1,5 @@
-# English PAL DW5 Xtreme Legends (SLES_538.60), built on PS2Recomp's runtime.
-# Generated game code stays local under ../recomp/dw5xl/output.
+# DW5 Xtreme Legends, PAL (SLES_538.60) or US (SLUS_212.99), built on PS2Recomp's runtime.
+# Generated game code stays local under ../recomp/dw5xl/output (PAL) or ../recomp/dw5xl_us/output (US).
 cmake_minimum_required(VERSION 3.20)
 project(dw5xl LANGUAGES C CXX)
 
@@ -11,10 +11,23 @@ set(PS2RECOMP_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../external/PS2Recomp")
 # Generated game code (game-derived, never in git): recomp/ in a developer tree; the player data folder when the
 # release's launcher builds the game (issue 011 v5).
 set(DW5XL_RECOMP_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../recomp" CACHE PATH "Folder holding the generated game code")
-set(DW5XL_GENERATED_DIR "${DW5XL_RECOMP_ROOT}/dw5xl/output")
+# The disc the generated code comes from (issue 068). Our patches take their addresses from it (src/dw5xl_release.h).
+set(DW5XL_RELEASE PAL CACHE STRING "Disc to build for: PAL (SLES_538.60) or US (SLUS_212.99)")
+set_property(CACHE DW5XL_RELEASE PROPERTY STRINGS PAL US)
+if(DW5XL_RELEASE STREQUAL "PAL")
+    set(DW5XL_PROFILE dw5xl)
+    set(DW5XL_GAME_ELF_NAME SLES_538.60)
+elseif(DW5XL_RELEASE STREQUAL "US")
+    set(DW5XL_PROFILE dw5xl_us)
+    set(DW5XL_GAME_ELF_NAME SLUS_212.99)
+    add_compile_definitions(DW5XL_US=1)
+else()
+    message(FATAL_ERROR "DW5XL_RELEASE must be PAL or US")
+endif()
+set(DW5XL_GENERATED_DIR "${DW5XL_RECOMP_ROOT}/${DW5XL_PROFILE}/output")
 include(cmake/vu_sources.cmake)
-set(DW5XL_VU1_LIFTED_SRC "${DW5XL_RECOMP_ROOT}/dw5xl/vu1/dw5xl_vu1_lifted.cpp")
-dw5xl_vu_sources("${DW5XL_RECOMP_ROOT}/dw5xl/vu1" DW5XL_VU1_LIFTED_SOURCES)
+set(DW5XL_VU1_LIFTED_SRC "${DW5XL_RECOMP_ROOT}/${DW5XL_PROFILE}/vu1/dw5xl_vu1_lifted.cpp")
+dw5xl_vu_sources("${DW5XL_RECOMP_ROOT}/${DW5XL_PROFILE}/vu1" DW5XL_VU1_LIFTED_SOURCES)
 
 # Only the runtime (and the IOP module it needs) from PS2Recomp.
 set(PS2X_BUILD_RECOMP OFF CACHE BOOL "" FORCE)
@@ -94,7 +107,7 @@ set_source_files_properties(src/dw5xl_allocators.cpp src/dw5xl_pad2.cpp src/dw5x
 # Lifted VU1 microprograms are translated from the game's own microcode (dw5xl_vu1lift, run by the launcher or
 # tools/regen.sh) into the ignored recomp/dw5xl/vu1/ folder. Game-derived: never committed. Without it,
 # VU1 microcode runs in the interpreter.
-set(DW5XL_VU1_LIFTED_SRC "${DW5XL_RECOMP_ROOT}/dw5xl/vu1/dw5xl_vu1_lifted.cpp")
+set(DW5XL_VU1_LIFTED_SRC "${DW5XL_RECOMP_ROOT}/${DW5XL_PROFILE}/vu1/dw5xl_vu1_lifted.cpp")
 if(EXISTS "${DW5XL_VU1_LIFTED_SRC}")
     target_sources(dw5xl PRIVATE ${DW5XL_VU1_LIFTED_SOURCES})
     set_source_files_properties(${DW5XL_VU1_LIFTED_SOURCES} PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON SKIP_PRECOMPILE_HEADERS ON)
@@ -105,7 +118,7 @@ endif()
 # Lifted VU0 microprograms (issue 025): the programs the game starts with VCALLMS, translated the same way
 # (dw5xl_vu1lift --vu0, also run by tools/regen.sh) into the ignored recomp/dw5xl/vu0/ folder. Game-derived: never
 # committed. Without it, VU0 microprograms run in the interpreter.
-set(DW5XL_VU0_LIFTED_SRC "${DW5XL_RECOMP_ROOT}/dw5xl/vu0/dw5xl_vu0_lifted.cpp" CACHE FILEPATH
+set(DW5XL_VU0_LIFTED_SRC "${DW5XL_RECOMP_ROOT}/${DW5XL_PROFILE}/vu0/dw5xl_vu0_lifted.cpp" CACHE FILEPATH
     "Generated VU0 microprogram translations (game-derived)")
 if(EXISTS "${DW5XL_VU0_LIFTED_SRC}")
     target_sources(dw5xl PRIVATE "${DW5XL_VU0_LIFTED_SRC}")
@@ -117,7 +130,7 @@ endif()
 # Issue 009 v4.5: the game's IOP modules translated to C++ (dw5xl_ioplift, run by tools/regen.sh) into the ignored
 # recomp/dw5xl/iop/ folder. Game-derived: never committed. Without it, IOP code runs in the interpreter.
 # The glob is re-checked on every build, so the folder appearing after configure is picked up too.
-set(DW5XL_IOP_NATIVE_DIR "${DW5XL_RECOMP_ROOT}/dw5xl/iop")
+set(DW5XL_IOP_NATIVE_DIR "${DW5XL_RECOMP_ROOT}/${DW5XL_PROFILE}/iop")
 file(GLOB DW5XL_IOP_NATIVE_SOURCES CONFIGURE_DEPENDS "${DW5XL_IOP_NATIVE_DIR}/*.cpp")
 if(DW5XL_IOP_NATIVE_SOURCES)
     target_sources(dw5xl PRIVATE ${DW5XL_IOP_NATIVE_SOURCES})
@@ -129,7 +142,7 @@ endif()
 target_compile_options(dw5xl PRIVATE ${DW5XL_ARCH_FLAGS} ${DW5XL_STRICT_FP_FLAGS})
 
 # Overlay headers/symbols are isolated from the base executable's generated code.
-set(DW5XL_OVL00_DIR "${DW5XL_RECOMP_ROOT}/dw5xl/overlays/ovl00/output")
+set(DW5XL_OVL00_DIR "${DW5XL_RECOMP_ROOT}/${DW5XL_PROFILE}/overlays/ovl00/output")
 dw5xl_generated_sources(dw5xl_ovl00 "${DW5XL_OVL00_DIR}" "" DW5XL_OVL00_SOURCES DW5XL_OVL00_BATCHED)
 if(NOT DW5XL_OVL00_SOURCES)
     message(FATAL_ERROR "Missing generated OVL00 code; run tools/regen.sh ovl00")
@@ -153,7 +166,7 @@ endif()
 target_link_libraries(dw5xl PRIVATE dw5xl_ovl00)
 
 # Overlay headers/symbols are isolated from the base executable's generated code.
-set(DW5XL_OVL01_DIR "${DW5XL_RECOMP_ROOT}/dw5xl/overlays/ovl01/output")
+set(DW5XL_OVL01_DIR "${DW5XL_RECOMP_ROOT}/${DW5XL_PROFILE}/overlays/ovl01/output")
 dw5xl_generated_sources(dw5xl_ovl01 "${DW5XL_OVL01_DIR}" "" DW5XL_OVL01_SOURCES DW5XL_OVL01_BATCHED)
 if(NOT DW5XL_OVL01_SOURCES)
     message(FATAL_ERROR "Missing generated OVL01 code; run tools/regen.sh ovl01")
@@ -176,7 +189,7 @@ if(DW5XL_OVL01_BATCHED)
 endif()
 target_link_libraries(dw5xl PRIVATE dw5xl_ovl01)
 
-set(DW5XL_OVL02_DIR "${DW5XL_RECOMP_ROOT}/dw5xl/overlays/ovl02/output")
+set(DW5XL_OVL02_DIR "${DW5XL_RECOMP_ROOT}/${DW5XL_PROFILE}/overlays/ovl02/output")
 dw5xl_generated_sources(dw5xl_ovl02 "${DW5XL_OVL02_DIR}" "" DW5XL_OVL02_SOURCES DW5XL_OVL02_BATCHED)
 if(NOT DW5XL_OVL02_SOURCES)
     message(FATAL_ERROR "Missing generated OVL02 code; run tools/regen.sh ovl02")
@@ -364,7 +377,7 @@ if(DW5XL_BUILD_TESTS)
     target_link_libraries(dw5xl_vu0_macro_test PRIVATE ps2_runtime)
     target_compile_options(dw5xl_vu0_macro_test PRIVATE ${DW5XL_ARCH_FLAGS} ${DW5XL_STRICT_FP_FLAGS})
     add_test(NAME vu0_macro COMMAND dw5xl_vu0_macro_test)
-    if(DW5XL_BUILD_GAME) # these tests compile generated game functions
+    if(DW5XL_BUILD_GAME AND DW5XL_RELEASE STREQUAL "PAL") # these tests compile generated PAL functions by name
     dw5xl_generated_function("${DW5XL_GENERATED_DIR}" "FUN_00144c70_0x144c70.cpp" DW5XL_POLL_SEMA_SOURCE)
     dw5xl_generated_function("${DW5XL_GENERATED_DIR}" "FUN_00110c78_0x110c78.cpp" DW5XL_GS_HELPER_SOURCE)
     dw5xl_generated_function("${DW5XL_GENERATED_DIR}" "FUN_001111d8_0x1111d8.cpp" DW5XL_GS_HELPER2_SOURCE)
@@ -545,8 +558,8 @@ if(DW5XL_BUILD_TESTS)
         add_test(NAME vu1_lift COMMAND dw5xl_vu1_lift_test)
         # Issue 036: the test rebuilds its VU1 images from the player's executable (the one the translated code
         # came from), like the translator; the game folder sits next to the generated code on Linux and Windows.
-        set(DW5XL_TEST_GAME_ELF "${DW5XL_RECOMP_ROOT}/../game/dw5xl/SLES_538.60" CACHE FILEPATH
-            "Player's PAL executable for the vu1_lift test")
+        set(DW5XL_TEST_GAME_ELF "${DW5XL_RECOMP_ROOT}/../game/dw5xl/${DW5XL_GAME_ELF_NAME}" CACHE FILEPATH
+            "Player's executable for the vu1_lift test")
         set_tests_properties(vu1_lift PROPERTIES ENVIRONMENT "DW5XL_TEST_ELF=${DW5XL_TEST_GAME_ELF}")
         add_test(NAME vu1_dma_reset_interpreter COMMAND dw5xl_vu1_lift_test dma-cancel-interpreter)
         add_test(NAME vu1_dma_reset_lift COMMAND dw5xl_vu1_lift_test dma-cancel-lift)

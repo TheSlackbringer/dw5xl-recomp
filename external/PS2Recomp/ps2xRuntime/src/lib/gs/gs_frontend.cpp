@@ -546,6 +546,7 @@ GSPresentationRequest GS::buildPresentationRequestUnlocked() const
     request.preferredSource = m_preferredDisplaySourceFrame;
     request.preferredDestFbp = m_preferredDisplayDestFbp;
     request.hasPreferredSource = m_hasPreferredDisplaySource;
+    request.videoMode = m_videoMode.load(std::memory_order_relaxed);
     return request;
 }
 
@@ -710,6 +711,7 @@ GSPresentationRequest GS::captureFieldScanoutRequest(uint64_t fieldTick) const
     captured.display2 = m_privRegs->display2;
     captured.bgcolor = m_privRegs->bgcolor;
     captured.vsyncTick = fieldTick;
+    captured.videoMode = m_videoMode.load(std::memory_order_relaxed);
     return captured;
 }
 
@@ -730,6 +732,7 @@ void GS::submitFieldScanout(const GSPresentationRequest &captured)
     request.display2 = captured.display2;
     request.bgcolor = captured.bgcolor;
     request.vsyncTick = captured.vsyncTick;
+    request.videoMode = captured.videoMode;
     {
         // Issue 023 step 2K: the field the displayed buffer's picture was drawn for (read circuit 1 when enabled).
         const uint64_t dispfb = (captured.pmode & 1u) ? captured.dispfb1 : captured.dispfb2;

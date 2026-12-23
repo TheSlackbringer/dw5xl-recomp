@@ -1,5 +1,6 @@
-// Native dispatch for separately compiled SLES_538.60 overlays.
+// Native dispatch for the separately compiled overlays (PAL SLES_538.60 or US SLUS_212.99, dw5xl_release.h).
 // Original loader/finalizer code owns RAM copying, BSS and constructors.
+#include "dw5xl_release.h"
 #include "runtime/state_archive.h"
 #include "game_overrides.h"
 #include "dw5xl_disc_validation.h"
@@ -9,6 +10,8 @@
 #include <cstring>
 #include <cstdio>
 
+using dw5xl::palUs;
+
 extern const RecompiledModule g_ps2Module_dw5xl_ovl00;
 bool dw5xlDiscNotReady(uint32_t which); // dw5xl_install.cpp
 void dw5xlDiscChecked(uint32_t which);  // dw5xl_install.cpp
@@ -17,9 +20,9 @@ extern const RecompiledModule g_ps2Module_dw5xl_ovl02;
 
 namespace {
 constexpr uint32_t kFinalizer=0x00100260u;
-constexpr uint32_t kQueueLoad=0x00145A50u;
-constexpr uint32_t kOverlayBase=0x0061A800u;
-std::array<dw5xl::overlays::SupportedImage,3> supportedOverlays={{
+constexpr uint32_t kQueueLoad=palUs(0x00145A50u, 0x001459F0u);
+constexpr uint32_t kOverlayBase=palUs(0x0061A800u, 0x00619000u);
+std::array<dw5xl::overlays::SupportedImage,3> supportedOverlays=palUs(std::array<dw5xl::overlays::SupportedImage,3>{{
     {&g_ps2Module_dw5xl_ovl00,1u,{
         0x1c,0xb3,0x03,0xe3,0x89,0xc2,0x15,0x41,0x2c,0x3a,0x10,0x4e,0x26,0xb8,0xe4,0x3d,
         0x91,0x05,0xf2,0x30,0xb3,0xb8,0xa7,0x65,0x64,0xed,0x1a,0x0e,0xb9,0x2d,0xa5,0x0f}},
@@ -29,14 +32,24 @@ std::array<dw5xl::overlays::SupportedImage,3> supportedOverlays={{
     {&g_ps2Module_dw5xl_ovl02,3u,{
         0xdc,0x4a,0x89,0xaa,0xfa,0x44,0x2e,0x40,0xcd,0xcc,0x9c,0x25,0xd6,0x02,0x86,0xcc,
         0x05,0x9e,0x9e,0x05,0x68,0xf6,0xe2,0x70,0xf6,0x84,0x70,0x50,0x88,0xdc,0x17,0x27}}
-}};
+}},std::array<dw5xl::overlays::SupportedImage,3>{{
+    {&g_ps2Module_dw5xl_ovl00,1u,{
+        0x0e,0x60,0xab,0xb2,0x9f,0x5f,0x1c,0x7a,0xda,0x39,0x01,0x73,0x47,0xe4,0x63,0x6c,
+        0x1a,0xae,0xa9,0x5e,0x88,0x90,0x5a,0x2a,0xf3,0x47,0x95,0x4a,0x9f,0xc5,0x71,0x0d}},
+    {&g_ps2Module_dw5xl_ovl01,2u,{
+        0xc9,0x7f,0x3a,0xd1,0x34,0x4e,0x4c,0xbf,0xaa,0xa5,0x00,0xe3,0x72,0x48,0xb8,0x38,
+        0x24,0x5e,0x8a,0x34,0x4b,0x32,0xfc,0x85,0x95,0xcc,0x39,0xcb,0x4d,0x7d,0x02,0x46}},
+    {&g_ps2Module_dw5xl_ovl02,3u,{
+        0xea,0xb6,0x0c,0x9b,0x92,0xb7,0xd0,0x26,0x84,0x12,0x42,0xd7,0x69,0x45,0x94,0x25,
+        0x0e,0x18,0xf3,0xe0,0xc8,0x8b,0x9c,0xbb,0x96,0x6a,0x01,0xe7,0x7b,0xfd,0xa9,0x0b}}
+}});
 PS2Runtime::RecompiledFunction originalFinalizer=nullptr;
 PS2Runtime::RecompiledFunction originalQueueLoad=nullptr;
 
 // One verification session survives EE yielding. Other threads and modules
 // continue through the ordinary disc implementation.
-constexpr uint32_t kDiscCheck=0x00637E90u;
-constexpr uint32_t kDiscCheckEnd=0x006381A4u;
+constexpr uint32_t kDiscCheck=palUs(0x00637E90u, 0x00636690u);
+constexpr uint32_t kDiscCheckEnd=palUs(0x006381A4u, 0x006369A4u);
 dw5xl::discs::ModuleWithOverride adaptedOvl02;
 struct DiscCheckSession {
     PS2Runtime* runtime=nullptr;
@@ -59,18 +72,18 @@ void finishDiscCall(R5900Context* ctx,int32_t value) {
     setReturnS32(ctx,value);ctx->pc=getRegU32(ctx,31);
 }
 void discStatus(uint8_t* ram,R5900Context* ctx,PS2Runtime* runtime) {
-    if(!scopedDiscCall(runtime,ctx,0x637F24u,0x637F40u)) {originalDiscCalls[0](ram,ctx,runtime);return;}
+    if(!scopedDiscCall(runtime,ctx,palUs(0x637F24u,0x636724u),palUs(0x637F40u,0x636740u))) {originalDiscCalls[0](ram,ctx,runtime);return;}
     // This address is sceCdStatus in this PAL executable, not sceCdTrayReq.
-    finishDiscCall(ctx,getRegU32(ctx,31)==0x637F24u?1:0);
+    finishDiscCall(ctx,getRegU32(ctx,31)==palUs(0x637F24u,0x636724u)?1:0);
 }
 void discReady(uint8_t* ram,R5900Context* ctx,PS2Runtime* runtime) {
-    if(!scopedDiscCall(runtime,ctx,0x637F68u,0x637F84u)) {originalDiscCalls[1](ram,ctx,runtime);return;}
+    if(!scopedDiscCall(runtime,ctx,palUs(0x637F68u,0x636768u),palUs(0x637F84u,0x636784u))) {originalDiscCalls[1](ram,ctx,runtime);return;}
     // Installed mode (issue 011 M10): while the player adds the requested disc in the insert-disc window, the drive
     // reports "not ready" (6), like a PS2 drive spinning up; the game keeps polling here instead of reporting no disc.
     finishDiscCall(ctx,dw5xlDiscNotReady(discCheckSession.which)?6:2);
 }
 void discType(uint8_t* ram,R5900Context* ctx,PS2Runtime* runtime) {
-    if(!scopedDiscCall(runtime,ctx,0x637FA0u)) {originalDiscCalls[2](ram,ctx,runtime);return;}
+    if(!scopedDiscCall(runtime,ctx,palUs(0x637FA0u,0x6367A0u))) {originalDiscCalls[2](ram,ctx,runtime);return;}
     dw5xlDiscChecked(discCheckSession.which); // the ready polls of this check are over (a cancel ends here)
     discCheckSession.validation=dw5xl::discs::validateImportedDisc(PS2Runtime::getIoPaths(),discCheckSession.which);
     const auto status=discCheckSession.validation;
@@ -80,7 +93,7 @@ void discType(uint8_t* ram,R5900Context* ctx,PS2Runtime* runtime) {
     finishDiscCall(ctx,status==dw5xl::discs::Validation::valid || status==dw5xl::discs::Validation::unsupported?0x14:0);
 }
 void discSearch(uint8_t* ram,R5900Context* ctx,PS2Runtime* runtime) {
-    if(!scopedDiscCall(runtime,ctx,0x637FD8u,0x637FF4u)) {originalDiscCalls[3](ram,ctx,runtime);return;}
+    if(!scopedDiscCall(runtime,ctx,palUs(0x637FD8u,0x6367D8u),palUs(0x637FF4u,0x6367F4u))) {originalDiscCalls[3](ram,ctx,runtime);return;}
     const uint32_t pointer=getRegU32(ctx,5),output=getRegU32(ctx,4);
     std::string path;
     if(pointer<PS2_RAM_SIZE) for(uint32_t i=0;i<64 && uint64_t(pointer)+i<PS2_RAM_SIZE;++i) {
@@ -88,7 +101,7 @@ void discSearch(uint8_t* ram,R5900Context* ctx,PS2Runtime* runtime) {
     }
     if(!path.empty() && (path.front()=='\\' || path.front()=='/')) path.erase(0,1);
     if(path.ends_with(";1"))path.resize(path.size()-2);
-    const char* expected=discCheckSession.which==0?"SLES_533.39":"SLES_538.60";
+    const char* expected=discCheckSession.which==0?DW5XL_DW5_SERIAL:DW5XL_SERIAL;
     const bool success=discCheckSession.validation==dw5xl::discs::Validation::valid && path==expected && output<=PS2_RAM_SIZE-32;
     // The original caller uses only the success result, not this file record.
     if(success)std::memset(ram+output,0,32);
@@ -239,13 +252,13 @@ void installOverlays(PS2Runtime& runtime) {
         return;
     }
     installDiscHooks(runtime);
-    if (runtime.memory().read32(0x001C2510u) == 0x8C830088u) {
-        runtime.replaceFunction(0x001C2510u, &entry_001c2510);
+    if (runtime.memory().read32(palUs(0x001C2510u, 0x001C1D10u)) == 0x8C830088u) {
+        runtime.replaceFunction(palUs(0x001C2510u, 0x001C1D10u), &entry_001c2510);
     }
-    if (runtime.memory().read32(0x001C2530u) == 0x8C830088u) {
-        runtime.replaceFunction(0x001C2530u, &entry_001c2530);
+    if (runtime.memory().read32(palUs(0x001C2530u, 0x001C1D30u)) == 0x8C830088u) {
+        runtime.replaceFunction(palUs(0x001C2530u, 0x001C1D30u), &entry_001c2530);
     }
     std::fprintf(stderr,"[dw5xl:overlay] installed verified OVL00/OVL01/OVL02 loader and finalizer hooks\n");
 }
 }
-PS2_REGISTER_GAME_OVERRIDE("DW5XL native overlays","SLES_538.60",0u,0u,&installOverlays)
+PS2_REGISTER_GAME_OVERRIDE("DW5XL native overlays",DW5XL_SERIAL,0u,0u,&installOverlays)

@@ -5,7 +5,8 @@ The recompiler translates the functions in the Ghidra function lists plus the `e
 function the game only reaches through a pointer (a handler table, a vtable) can be missing from both; the game
 then stops at the first call ("[guest-branch:missing-target]" in game.log) and the picture freezes.
 
-Reads the player's own disc files under game/dw5xl (read only) and prints addresses only. Looks for:
+Reads the player's own disc files under game/dw5xl or DW5XL_GAME_DIR (read only; the disc there decides between the
+PAL and US profile) and prints addresses only. Looks for:
   - aligned 32-bit words anywhere in the main ELF / overlays that point into code no function starts at, and
   - lui + addiu/ori pairs that build such an address in a register,
 where the target looks like a function: it ends in `jr $ra` before the next known function and, if it lies inside
@@ -44,14 +45,16 @@ def entry_points(toml_text):
 
 
 def load_modules(repo):
-    game = os.path.join(repo, 'game', 'dw5xl')
-    recomp = os.path.join(repo, 'recomp', 'dw5xl')
-    elf = open(os.path.join(game, 'SLES_538.60'), 'rb').read()
+    game = os.environ.get('DW5XL_GAME_DIR') or os.path.join(repo, 'game', 'dw5xl')
+    us = os.path.exists(os.path.join(game, 'SLUS_212.99'))
+    profile = 'dw5xl_us' if us else 'dw5xl'
+    recomp = os.path.join(repo, 'recomp', profile)
+    elf = open(os.path.join(game, 'SLUS_212.99' if us else 'SLES_538.60'), 'rb').read()
     phoff = struct.unpack_from('<I', elf, 0x1C)[0]
     _, offset, vaddr, _, filesz = struct.unpack_from('<5I', elf, phoff)
-    toml = open(os.path.join(recomp, 'dw5xl.toml')).read()
+    toml = open(os.path.join(recomp, f'{profile}.toml')).read()
     modules = {'main': (elf[offset:offset + filesz], vaddr,
-                        load_functions(os.path.join(recomp, 'ghidra_functions.csv')), entry_points(toml))}
+                        load_functions(os.path.join(recomp, 'ghidra_functions.code.csv' if us else 'ghidra_functions.csv')), entry_points(toml))}
     for name in ('ovl00', 'ovl01', 'ovl02'):
         toml = open(os.path.join(recomp, 'overlays', name, f'{name}.toml')).read()
         base = int(re.search(r'raw_base = (0x\w+)', toml).group(1), 16)

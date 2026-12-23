@@ -9,6 +9,7 @@
 // clock and audio stopped) and darkened, its input blocked, and the window thread runs the screen, with the title and
 // button bar drawn from the game's pictures (all pictures are read from the disc, LINKDATA entries 0 and 41).
 // Only functions that never wait are replaced (a waiting EE thread unwinds the host stack to the dispatcher).
+#include "dw5xl_release.h"
 #include "game_overrides.h"
 #include "ps2_runtime.h"
 #include "dw5xl_menu_assets.h"
@@ -40,22 +41,25 @@
 #include <optional>
 #include <string>
 
+using dw5xl::palUs;
+
 namespace dw5xl::pcsettings { bool trace(); }   // PS2X_PCSETTINGS_TRACE (below)
 
 namespace {
 using namespace dw5xl::menu;
 using MImage = dw5xl::menu::Image;
 
-constexpr uint32_t kMenuContainerPtr = 0x0035B568u;   // the unpacked Options menu file (gp - 0x7408)
-constexpr uint32_t kListOpen = 0x002CB3A0u;           // Options list fade in (1) / out (0)
-constexpr uint32_t kTitle = 0x002CBB10u;              // screen title in/out: (slot, 1 = in)
-constexpr uint32_t kOffsetX = 0x001AD530u, kOffsetY = 0x001AD510u;   // SCREEN ADJUST: picture position get
-constexpr uint32_t kOffsetSet = 0x001AD470u, kOffsetApply = 0x001AD430u;
-constexpr uint32_t kAdjustDraw = 0x002C8FA0u;         // SCREEN ADJUST screen drawing (per frame)
-constexpr uint32_t kAdjustGuides = 0x002C90C0u;       // SCREEN ADJUST picture-position guides (per frame)
-constexpr uint32_t kButtonBar = 0x00264020u;          // button bar text (id, ...)
-constexpr uint32_t kBarStep = 0x00263DF0u;            // button bar, per frame: only while a menu screen is up
-constexpr uint32_t kMenuSound = 0x00149900u;          // menu sound (0, id): 0 cursor, 1 value changed, 3 confirm, 4 back
+constexpr uint32_t kMenuContainerPtr = palUs(0x0035B568u, 0x00359C68u);   // the unpacked Options menu file (gp - 0x7408)
+constexpr uint32_t kListOpen = palUs(0x002CB3A0u, 0x002C9C20u);           // Options list fade in (1) / out (0)
+constexpr uint32_t kTitle = palUs(0x002CBB10u, 0x002CA390u);              // screen title in/out: (slot, 1 = in)
+constexpr uint32_t kOffsetX = palUs(0x001AD530u, 0x001ACD30u), kOffsetY = palUs(0x001AD510u, 0x001ACD10u);   // SCREEN ADJUST: picture position get
+constexpr uint32_t kOffsetSet = palUs(0x001AD470u, 0x001ACC70u), kOffsetApply = palUs(0x001AD430u, 0x001ACC30u);
+constexpr uint32_t kAdjustDraw = palUs(0x002C8FA0u, 0x002C7820u);         // SCREEN ADJUST screen drawing (per frame)
+constexpr uint32_t kAdjustGuides = palUs(0x002C90C0u, 0x002C7940u);       // SCREEN ADJUST picture-position guides (per frame)
+constexpr uint32_t kButtonBar = palUs(0x00264020u, 0x002628C0u);          // button bar text (id, ...)
+constexpr uint32_t kBarStep = palUs(0x00263DF0u, 0x00262690u);            // button bar, per frame: only while a menu screen is up
+constexpr uint32_t kMenuSound = palUs(0x00149900u, 0x001498A0u);          // menu sound (0, id): 0 cursor, 1 value changed, 3 confirm, 4 back
+constexpr uint32_t kSmallFontGlyphs = palUs(0x216230u, 0x214A30u), kSmallFontPalette = palUs(0x215F90u, 0x214790u);   // offsets in the executable file
 constexpr uint32_t kAdjustSlot = 3u;                  // SCREEN ADJUST's title slot argument
 constexpr uint32_t kAdjustBar = 0x27u, kSettingsBar = 5u;   // "Default / Adjust / Back" -> "Select / Change / Back"
 constexpr int kWordRow = 3;                           // SCREEN ADJUST's row in the word strip (sub-file 12)
@@ -554,10 +558,10 @@ void install(PS2Runtime &runtime)
     const std::array<Hook, 11> hooks{{
         {kListOpen, {0x27bdffd0u, 0xffbf0020u, 0x7fb10010u}, &listOpen},
         {kTitle, {0x27bdffd0u, 0xffbf0020u, 0x7fb10010u}, &title},
-        {kOffsetX, {0x27bdfff0u, 0xffbf0000u, 0x0c06b184u}, &offsetX},
-        {kOffsetY, {0x27bdfff0u, 0xffbf0000u, 0x0c06b184u}, &offsetY},
+        {kOffsetX, {0x27bdfff0u, 0xffbf0000u, palUs(0x0C06B184u, 0x0C06AF84u)}, &offsetX},
+        {kOffsetY, {0x27bdfff0u, 0xffbf0000u, palUs(0x0C06B184u, 0x0C06AF84u)}, &offsetY},
         {kOffsetSet, {0x27bdffd0u, 0xffbf0020u, 0x7fb10010u}, &offsetSet},
-        {kOffsetApply, {0x27bdffe0u, 0xffbf0010u, 0x0c06b184u}, &offsetApply},
+        {kOffsetApply, {0x27bdffe0u, 0xffbf0010u, palUs(0x0C06B184u, 0x0C06AF84u)}, &offsetApply},
         {kAdjustDraw, {0x27bdffb0u, 0xffbf0040u, 0x7fb30030u}, &adjustDraw},
         {kButtonBar, {0x27bdffb0u, 0x3c020032u, 0xffbf0030u}, &buttonBar},
         {kAdjustGuides, {0x27bdffb0u, 0xffbf0040u, 0x7fb30030u}, &adjustGuides},
@@ -1116,7 +1120,7 @@ MImage smallImage(const std::vector<uint8_t> &exe, const std::string &text)
     std::vector<MImage> glyphs; std::vector<int> pens; int pen = 0;
     for (const char ch : text) {
         if (ch == ' ' || ch < 33 || ch > 126) { pen += 7; continue; }        // 5 game pixels at 0.75 per texel
-        const MImage g = decodeGlyph(exe.data() + 0x216230 + size_t(ch - 33) * 160, exe.data() + 0x215F90);
+        const MImage g = decodeGlyph(exe.data() + kSmallFontGlyphs + size_t(ch - 33) * 160, exe.data() + kSmallFontPalette);
         int x0 = 16, x1 = -1;
         for (int y = 0; y < 20; ++y) for (int x = 0; x < 16; ++x) if (g.at(x, y)[3] > 40) { x0 = std::min(x0, x); x1 = std::max(x1, x); }
         if (x1 < x0) { pen += 7; continue; }
@@ -1287,7 +1291,7 @@ void buildAssets()
     A.emblem = upload(crop(decodeTim2(boot.data(), boot.size(), bootPics[0], 69), 96, 224, 104, 72));
     // the help lines in the small font of the executable (glyphs from '!' at 0x216230, palette 0x215F90)
     A.exe = readFile(PS2Runtime::getIoPaths().elfPath);
-    if (A.exe.size() < 0x216230 + 95 * 160) return;
+    if (A.exe.size() < kSmallFontGlyphs + 95 * 160) return;
     auto smallText = [&](const char *text) { return smallImage(A.exe, text); };
     for (int r = 0; r < kRows; ++r) A.help[r] = upload(smallText(kHelp[r]));
     for (int i = 0; i < 2; ++i) A.pageHelp[i] = upload(smallText(kPageHelp[i]));
@@ -1627,4 +1631,4 @@ void drawOverlay()
 }
 }
 
-PS2_REGISTER_GAME_OVERRIDE("DW5XL PC SETTINGS in the Options menu", "SLES_538.60", 0u, 0u, &install)
+PS2_REGISTER_GAME_OVERRIDE("DW5XL PC SETTINGS in the Options menu", DW5XL_SERIAL, 0u, 0u, &install)

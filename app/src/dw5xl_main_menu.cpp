@@ -3,6 +3,7 @@
 // the battle loop and the menu screens ask for it through 0x141AA0: they end, the game frees what it allocated, and the
 // scene loop goes to the main menu. So the in-play MENU's MAIN MENU row only has to answer that question "yes", and it
 // works exactly where the buttons work: the game keeps asking, or it does not listen there.
+#include "dw5xl_release.h"
 #include "dw5xl_main_menu.h"
 #include "game_overrides.h"
 #include "ps2_runtime_macros.h"
@@ -12,10 +13,12 @@
 #include <atomic>
 #include <cstdio>
 
+using dw5xl::palUs;
+
 namespace {
 constexpr uint32_t kAskReset = 0x00141AA0u;    // returns the flag
-constexpr uint32_t kFrameEnd = 0x001425D0u;    // every game frame ends here; it also reads the pads
-constexpr uint32_t kMainMenu = 0x002605D0u;    // the main menu starts
+constexpr uint32_t kFrameEnd = palUs(0x001425D0u, 0x00142590u);    // every game frame ends here; it also reads the pads
+constexpr uint32_t kMainMenu = palUs(0x002605D0u, 0x0025EE70u);    // the main menu starts
 PS2Runtime::RecompiledFunction originalAskReset = nullptr, originalFrameEnd = nullptr, originalMainMenu = nullptr;
 std::atomic<bool> g_askedThisFrame{false}, g_request{false}, g_installed{false};
 std::atomic<unsigned> g_askedRecently{0};      // one bit per finished frame: some screens end two frames per question
@@ -85,4 +88,4 @@ void requestReturn(PS2Runtime &runtime)
 }
 }
 
-PS2_REGISTER_GAME_OVERRIDE("DW5XL main menu", "SLES_538.60", 0u, 0u, &install)
+PS2_REGISTER_GAME_OVERRIDE("DW5XL main menu", DW5XL_SERIAL, 0u, 0u, &install)

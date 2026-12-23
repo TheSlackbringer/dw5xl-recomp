@@ -143,6 +143,8 @@ public:
     // them to the GS side behind the game's GS work (submitFieldScanout, GS worker order), which starts reading the
     // field. The window then only collects finished field reads (latchHostPresentationFrame).
     GSPresentationRequest captureFieldScanoutRequest(uint64_t fieldTick) const;
+    // Issue 068: the TV mode the game set, for the presentation requests: 1 PAL, 0 NTSC, -1 not set.
+    void setVideoMode(int8_t mode) { m_videoMode.store(mode, std::memory_order_relaxed); }
     void submitFieldScanout(const GSPresentationRequest &captured);
     bool fieldScanoutsActive() const { return m_fieldScanouts.load(std::memory_order_acquire); }
     // waitForField: the field the window is about to show (field pacing), UINT64_MAX = take what is finished.
@@ -277,6 +279,7 @@ private:
     uint64_t m_hostPresentationGeneration = 0;
     // Issue 023: field scanouts run on the GS side (false: the window reads at host time, e.g. the CPU renderer).
     std::atomic<bool> m_fieldScanouts{false};
+    std::atomic<int8_t> m_videoMode{-1};
     std::mutex m_fieldScanoutMutex;
     std::condition_variable m_fieldScanoutCv;
     uint64_t m_lastSubmittedField = 0;

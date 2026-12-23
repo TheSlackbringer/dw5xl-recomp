@@ -111,7 +111,10 @@ EeScheduler::~EeScheduler()
 void EeScheduler::setCrtMode(uint32_t mode) noexcept
 {
     if (mode == 2u || mode == 3u)
+    {
         m_palVideoMode.store(mode == 3u, std::memory_order_relaxed);
+        m_runtime.gs().setVideoMode(mode == 3u ? 1 : 0); // issue 068: the picture is shown in the same mode
+    }
 }
 
 bool EeScheduler::palVideoMode() const noexcept
@@ -208,6 +211,7 @@ void EeScheduler::reset(uint8_t *rdram, const R5900Context &mainContext)
         m_scheduledEndKnown = false; // issue 023 fix 2
     }
     m_palVideoMode.store(false, std::memory_order_relaxed);
+    m_runtime.gs().setVideoMode(-1);
     m_vsyncFlagAddress = 0;
     m_vsyncTickAddress = 0;
     m_gsVSyncCallback = 0;
@@ -3185,6 +3189,7 @@ void EeScheduler::serializeState(ps2x::StateArchive &a)
             m_scheduledEndKnown = false; // issue 023 fix 2: rescheduled after the load
         }
         m_palVideoMode.store(pal, std::memory_order_release);
+        m_runtime.gs().setVideoMode(pal ? 1 : 0);
         m_checkpointPending.store(false, std::memory_order_release);
         updateNextDeadline();
         publishSnapshot();

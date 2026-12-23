@@ -14,6 +14,7 @@
 //   +0x18 width/height (u16)  +0x20 macroblocks  +0x28/+0x2c output buffers (mb * 1024 bytes RGBA)
 //   +0x30 output buffer toggle                   +0x34 image index
 // Archive frames start with the IPU_CTRL picture flags byte; IDEC data follows (QSC 1).
+#include "dw5xl_release.h"
 #include "game_overrides.h"
 #include "ipu_idec.h"
 #include "ps2_runtime.h"
@@ -24,10 +25,12 @@
 #include <string>
 #include <vector>
 
+using dw5xl::palUs;
+
 namespace
 {
-    constexpr uint32_t kQueueImage = 0x001F0A40u;
-    constexpr uint32_t kSlots = 0x005442F0u;
+    constexpr uint32_t kQueueImage = palUs(0x001F0A40u, 0x001EFDC0u);
+    constexpr uint32_t kSlots = palUs(0x005442F0u, 0x005429F0u);
     constexpr uint32_t kSlotStride = 0x50u;
     constexpr uint32_t kSlotCount = 16u;
     constexpr uint32_t kMaxMacroblocks = 64u * 64u; // 1024x1024
@@ -147,4 +150,4 @@ namespace
     }
 }
 
-PS2_REGISTER_GAME_OVERRIDE("DW5XL native IPU still images", "SLES_538.60", 0u, 0u, &applyNativeImages)
+PS2_REGISTER_GAME_OVERRIDE("DW5XL native IPU still images", DW5XL_SERIAL, 0u, 0u, &applyNativeImages)

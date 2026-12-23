@@ -1,6 +1,7 @@
 // DW5XL's linked SDK sets the current global context on allocation failure,
 // including calls whose _r argument names a different context. Keep that game
 // contract separate from generic runtime clients and their heap ownership.
+#include "dw5xl_release.h"
 #include "game_overrides.h"
 #include "ps2_runtime.h"
 
@@ -9,10 +10,12 @@
 #include <cstring>
 #include <limits>
 
+using dw5xl::palUs;
+
 namespace
 {
 constexpr uint32_t kErrnoAccessor = 0x001066F0u;
-constexpr uint32_t kCurrentContextPointer = 0x0030F000u;
+constexpr uint32_t kCurrentContextPointer = palUs(0x0030F000u, 0x0030D800u);
 constexpr uint32_t kOutOfMemory = 12u;
 constexpr std::array<uint32_t, 4> kEntries{0x00105148u, 0x00107808u, 0x00107B58u, 0x00107E50u};
 
@@ -82,7 +85,7 @@ void applyAllocationContract(PS2Runtime &runtime)
     if (!runtime.hasFunction(kErrnoAccessor) ||
         runtime.memory().read32(kErrnoAccessor) != 0x3C030031u ||
         runtime.memory().read32(kErrnoAccessor + 4u) != 0x03E00008u ||
-        runtime.memory().read32(kErrnoAccessor + 8u) != 0x8C62F000u)
+        runtime.memory().read32(kErrnoAccessor + 8u) != palUs(0x8C62F000u, 0x8C62D800u))
         return;
     for (uint32_t entry : kEntries)
         if (!runtime.hasFunction(entry))
@@ -96,5 +99,5 @@ void applyAllocationContract(PS2Runtime &runtime)
 }
 } // namespace
 
-PS2_REGISTER_GAME_OVERRIDE("DW5XL allocator error state", "SLES_538.60", 0u, 0u,
+PS2_REGISTER_GAME_OVERRIDE("DW5XL allocator error state", DW5XL_SERIAL, 0u, 0u,
                            &applyAllocationContract)

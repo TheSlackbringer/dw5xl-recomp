@@ -84,6 +84,7 @@ Fixes live in handwritten app/runtime code, recompiler profiles and generation t
 | --- | --- |
 | `app/` | Application, native bridges and regression tests |
 | `recomp/dw5xl/` | PAL profiles, function maps and overlay configuration |
+| `recomp/dw5xl_us/` | The same for the US disc (`SLUS_212.99`); see [tools/us/README.md](tools/us/README.md) |
 | `tools/` | Code generation, Ghidra scripts and debugging tools |
 | `external/PS2Recomp/` | Vendored runtime and recompiler with maintained modifications |
 | `vendor/runtime-patches/` | Runtime patch provenance |

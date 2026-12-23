@@ -1,4 +1,5 @@
 // Authored, disc-free DW5XL allocator contract and installation regression.
+#include "../src/dw5xl_release.h"
 #include "game_overrides.h"
 #include "ps2_runtime.h"
 #include "ps2_stubs.h"
@@ -15,7 +16,7 @@ extern const uint32_t g_ps2RecompiledFunctionTableSlotCount = (0x107e54 - 0x1051
 PS2Runtime::RecompiledFunction g_ps2RecompiledFunctionTable[(0x107e54 - 0x105148) / 4] = {};
 namespace
 {
-constexpr uint32_t kPointer = 0x30f000, kCurrent = 0x4000, kOther = 0x5000, kBase = 0x180000,
+constexpr uint32_t kPointer = dw5xl::palUs(0x30f000u, 0x30d800u), kCurrent = 0x4000, kOther = 0x5000, kBase = 0x180000,
                    kLimit = 0x190000, kReturn = 0x90000;
 unsigned checks = 0, failures = 0;
 void check(bool good, const std::string &text)
@@ -105,14 +106,14 @@ struct Env
         // Independently authored MIPS accessor fixture: LUI v1, JR ra, LW v0.
         put(ram, 0x1066f0, 0x3c030031);
         put(ram, 0x1066f4, 0x03e00008);
-        put(ram, 0x1066f8, 0x8c62f000);
+        put(ram, 0x1066f8, dw5xl::palUs(0x8c62f000u, 0x8c62d800u));
         put(ram, kPointer, kCurrent);
         put(ram, kCurrent, 0x13579bdf);
         put(ram, kOther, 0x2468ace0);
         put(ram, kCurrent + 4, 0x11223344);
         put(ram, kOther + 4, 0x55667788);
     }
-    void install(const char *name = "SLES_538.60")
+    void install(const char *name = DW5XL_SERIAL)
     {
         ps2_game_overrides::applyMatching(runtime, name, 0, 0, false);
     }
@@ -342,7 +343,7 @@ int main()
                 put(e.ram, 0x1066f8, 0);
             if (mode == 2)
                 table(0x107e50, nullptr);
-            e.install(mode == 0 ? "OTHER.ELF" : "SLES_538.60");
+            e.install(mode == 0 ? "OTHER.ELF" : DW5XL_SERIAL);
             auto result = e.call(0x107b58, 0x1000000, 0);
             check(result == 0, "guard case still fails allocation");
             e.sentinels(0x13579bdf);

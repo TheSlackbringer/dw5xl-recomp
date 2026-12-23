@@ -290,6 +290,12 @@ struct GSPresentationRequest
     bool hasPreferredSource = false;
     // Issue 023 step 2K: the field the displayed picture was drawn for (0 even, 1 odd), -1 if not known.
     int8_t fieldTarget = -1;
+    // Issue 068: the TV mode the game set (SetGsCrt): 1 PAL, 0 NTSC, -1 not set yet.
+    int8_t videoMode = -1;
+
+    // Whether the picture is for a PAL TV (512 lines) or an NTSC one (448). The mode the game set decides: a US game
+    // also shows full-height pictures (its movies), so the picture's height only counts while no mode is set.
+    bool isPal(bool looksPal) const { return videoMode < 0 ? looksPal : videoMode == 1; }
 };
 
 struct PresentationFrame

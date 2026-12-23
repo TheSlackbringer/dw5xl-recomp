@@ -197,10 +197,11 @@ void presentVulkanGs(ParallelGS::GSInterface &gs, Vulkan::Device &device,
     if (!first.enabled && !second.enabled) return;
     pmode.EN1 = first.enabled; pmode.EN2 = second.enabled;
 
-    const bool isPal = (first.enabled && (first.height > 224 || (first.display.DH + 1u) > 480)) ||
-                       (second.enabled && (second.height > 224 || (second.display.DH + 1u) > 480)) ||
-                       ((request.display1 >> 44) & 0x7FFu) >= 480 ||
-                       ((request.display2 >> 44) & 0x7FFu) >= 480;
+    const bool looksPal = (first.enabled && (first.height > 224 || (first.display.DH + 1u) > 480)) ||
+                          (second.enabled && (second.height > 224 || (second.display.DH + 1u) > 480)) ||
+                          ((request.display1 >> 44) & 0x7FFu) >= 480 ||
+                          ((request.display2 >> 44) & 0x7FFu) >= 480;
+    const bool isPal = request.isPal(looksPal);
 
     static uint64_t s_lastLoggedTick = 0;
     if (request.vsyncTick == 0 || request.vsyncTick >= s_lastLoggedTick + 100u)
