@@ -29,7 +29,7 @@ A native PC port of **Dynasty Warriors 5: Xtreme Legends** for the PlayStation 2
 - A 64-bit CPU with AVX2 (Intel since 2013, AMD Ryzen) and a graphics card with a current Vulkan driver; about 10 GB of free space.
 - Windows 10 (1903 or newer) / 11, or Linux with glibc 2.31 or newer.
 
-Your disc decides the version. One install holds one version, and PAL and US discs cannot be mixed. Other regions and revisions are not supported (every file is checked against known checksums).
+Your disc decides the version. You can have both PAL and US, but one version's Xtreme Legends does not take the other's Dynasty Warriors 5. Other regions and revisions are not supported (every file is checked against known checksums).
 
 ## Playing
 
@@ -40,9 +40,11 @@ Download the latest release from the [Releases](https://github.com/TheSlackbring
 
 **First start:** choose your XL disc image (and optionally the DW5 one) and press **Start**. The disc is checked, and the game is translated and compiled for your PC — about 10 minutes, once. Every later start opens the game directly; a new release rebuilds once without asking for the disc again.
 
+**Both PAL and US:** in the game, press **F10** and choose **Choose or add a version...**, then quit. The next start lets you add the other version from its disc. Once both are installed, every start asks which one to play. Each has its own saves and settings.
+
 **Load Original:** when the game asks for the Dynasty Warriors 5 disc, a window opens over the game: choose that disc image and press **Install**. You can also add or repair discs any time with **F10**. Once your DW5 disc is installed, the game starts with Musou and Free Mode already unlocked.
 
-Saves, settings and logs are kept in `%LOCALAPPDATA%\DW5XL` (Windows) or `~/.local/share/dw5xl` (Linux), so updating the release keeps them. If something goes wrong, please attach the files from its `logs` folder to an issue.
+Saves, settings and logs are kept in `%LOCALAPPDATA%\DW5XL` (Windows) or `~/.local/share/dw5xl` (Linux), the US version's in the `us` folder there, so updating the release keeps them. If something goes wrong, please attach the files from its `logs` folder to an issue.
 
 ## Controls
 

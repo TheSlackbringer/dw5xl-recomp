@@ -1,13 +1,17 @@
 // dw5xl_setup — builds the game from your own disc (issue 011).
 // In a release package (a BUILD_ID file next to app/) it is the launcher the player starts every time (v5):
 //   - the game is built for this release and the disc is installed -> start the game, close;
+//   - both PAL and US are installed, or the game's Discs window asked for it -> choose the version first;
 //   - otherwise the wizard: disc image -> check, copy, translate, VU1, compile -> start the game.
-//   Everything goes to the player data folder (%LOCALAPPDATA%\DW5XL, ~/.local/share/dw5xl, DW5XL_DATA_DIR).
+//   Everything goes to the player data folder (%LOCALAPPDATA%\DW5XL, ~/.local/share/dw5xl, DW5XL_DATA_DIR): PAL
+//   directly in it, US in its "us" folder.
 // In the developer tree it builds into the project as before.
 //   dw5xl_setup                         the window
 //   dw5xl_setup --iso <DW5XL.iso> [--dw5-iso <DW5.iso>] [--root <dir>] --no-window
 //                                       the same run without a window (prints the steps, exit code 0 = done)
 //   dw5xl_setup --rebuild               release: build again even if the game is up to date
+//   dw5xl_setup --version PAL|US        release: this version, without asking
+//   dw5xl_setup --choose                release: ask for the version, also with one installed (to add the other)
 #include "codegen.h"
 #include "install_state.h"
 #include "run_process.h"
@@ -34,6 +38,8 @@ constexpr bool kWindows = false;
 struct Args
 {
     fs::path xlIso, dw5Iso, root;
+    std::string version;
+    bool choose = false;
     bool noWindow = false;
     bool rebuild = false;
     bool checkReady=false;
@@ -60,6 +66,10 @@ Args parseArgs(int argc, char **argv)
             a.dw5Iso = fromUtf8(argv[++i]);
         else if (arg == "--root" && hasValue)
             a.root = fromUtf8(argv[++i]);
+        else if (arg == "--version" && hasValue)
+            a.version = argv[++i];
+        else if (arg == "--choose")
+            a.choose = true;
         else if (arg == "--no-window")
             a.noWindow = true;
         else if(arg=="--check-ready") a.checkReady=true;
@@ -96,23 +106,37 @@ int main(int argc, char **argv)
 
     // Release package: the launcher.
     const std::string release = root.empty() ? std::string() : firstLine(root / "BUILD_ID");
-    fs::path game, stamp, data;
+    fs::path playerDir;
     if (!release.empty())
     {
-        data = playerDataDir();
-        if (data.empty())
+        playerDir = playerDataDir();
+        if (playerDir.empty())
             layoutError = "no player data folder (LOCALAPPDATA / HOME not set)";
-        options.dataDir = data;
+        options.playerDir = playerDir;
         options.releaseId=release;
         options.usePersistentBuilder=true;
         options.reuseGenerated=true;
         options.forceGenerate=args.rebuild;
-        game = options.effectiveBuildDir() / (kWindows ? "dw5xl.exe" : "dw5xl");
-        stamp = options.effectiveBuildDir() / "built-from.txt";
     }
-    const GameVersion *version = installedVersion(options.effectiveDataDir()); // PAL or US; nullptr: no disc copied yet
-    const auto installed = [&] { return version && installState(data, version->discs[0]) == InstallState::Installed; };
-    const auto startGame = [&] {
+    // The installed versions, and the one this start is about: the one asked for, else the first installed one.
+    const GameVersion *version = nullptr;
+    int installedCount = 0;
+    const auto installed = [&](const GameVersion *v) { return v && !playerDir.empty() && versionInstalled(playerDir, *v); };
+    for (const auto &v : kGameVersions)
+    {
+        installedCount += installed(&v);
+        if (args.version.empty() ? !version && installed(&v) : args.version == v.name)
+            version = &v;
+    }
+    if (!args.version.empty() && !version)
+    {
+        std::fprintf(stderr, "dw5xl_setup: --version is PAL or US\n");
+        return 2;
+    }
+    const auto folder = [&](const GameVersion &v) { return versionDataDir(playerDir, v); };
+    const auto gameOf = [&](const GameVersion &v) { return folder(v) / "build" / (kWindows ? "dw5xl.exe" : "dw5xl"); };
+    const auto startGame = [&](const GameVersion &v) {
+        const fs::path game = gameOf(v), data = folder(v);
 #ifndef _WIN32
         // Keep the AppImage mount alive while the game uses its bundled libraries.
         const ProcessResult result = runProcess(game, {}, data, data / "logs" / "game.log");
@@ -130,11 +154,30 @@ int main(int argc, char **argv)
         return 0;
 #endif
     };
-    std::string readyError;
-    const bool ready=!release.empty() && layoutError.empty() && !args.rebuild &&
-        fs::exists(game) && installed() && buildReady(root,options.effectiveBuildDir(),release,readyError);
-    if(args.checkReady) {std::printf("%s\n",ready?"ready":"setup required");return ready?0:3;}
-    if(ready && !args.noWindow) return startGame();
+    const auto readyToPlay = [&](const GameVersion *v) {
+        std::string readyError;
+        return !release.empty() && layoutError.empty() && !args.rebuild && installed(v) && fs::exists(gameOf(*v)) &&
+               buildReady(root, folder(*v) / "build", release, readyError);
+    };
+    if (args.checkReady)
+    {
+        const bool ready = readyToPlay(version);
+        std::printf("%s\n", ready ? "ready" : "setup required");
+        return ready ? 0 : 3;
+    }
+    if (!release.empty() && layoutError.empty() && !args.noWindow && args.xlIso.empty() && args.version.empty())
+    {
+        const bool asked = takeVersionChoiceRequest(playerDir) || args.choose;
+        if (installedCount > 1 || (asked && installedCount == 1))
+        {
+            const VersionChoice choice = runVersionWindow(playerDir);
+            if (!choice.version)
+                return 0; // closed
+            version = choice.add ? nullptr : choice.version;
+        }
+    }
+    if (!args.noWindow && args.xlIso.empty() && readyToPlay(version))
+        return startGame(*version);
 
     if (args.noWindow)
     {
@@ -143,27 +186,34 @@ int main(int argc, char **argv)
             std::fprintf(stderr, "dw5xl_setup: %s\n", layoutError.c_str());
             return 2;
         }
-        if (args.xlIso.empty() && !(!release.empty() && installed()))
+        if (args.xlIso.empty() && installedCount > 1 && args.version.empty())
+        {
+            std::fprintf(stderr, "dw5xl_setup: PAL and US are both installed: add --version PAL or --version US\n");
+            return 2;
+        }
+        if (args.xlIso.empty() && !(!release.empty() && installed(version)))
         {
             std::fprintf(stderr, "usage: dw5xl_setup --iso <DW5XL.iso> [--dw5-iso <DW5.iso>] [--root <dir>] --no-window\n");
             return 2;
         }
         options.xlIso = args.xlIso;
         options.dw5Iso = args.dw5Iso;
+        if (version)
+            options.version = version;
         const int rc = runWizardConsole(options);
         return rc;
     }
     WizardConfig config{options, layoutError, args.xlIso, args.dw5Iso};
-    config.installed = version;
-    if (!release.empty())
+    if (release.empty())
+        config.installed = installedVersion(root);
+    else
     {
-        config.discInstalled = installed();
-        config.dw5Installed = version && installState(data, version->discs[1]) == InstallState::Installed;
+        config.installed = version;
+        config.discInstalled = installed(version);
+        config.dw5Installed = version && installState(folder(*version), version->discs[1]) == InstallState::Installed;
         config.closeWhenFinished = true;
     }
-    if (runWizardWindow(config) && !release.empty())
-    {
-        return startGame();
-    }
+    if (const GameVersion *finished = runWizardWindow(config); finished && !release.empty())
+        return startGame(*finished);
     return 0;
 }

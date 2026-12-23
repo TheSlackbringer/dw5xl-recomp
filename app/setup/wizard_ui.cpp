@@ -87,7 +87,7 @@ int runWizardConsole(const SetupOptions &options)
             else if (st.cancelled)
                 std::printf("cancelled\n");
             else
-                std::printf("failed: %s\n(logs: %s)\n", st.error.c_str(), utf8(options.effectiveLogDir()).c_str());
+                std::printf("failed: %s\n(logs: %s)\n", st.error.c_str(), st.logDir.empty() ? "none, nothing was started" : utf8(st.logDir).c_str());
             std::fflush(stdout);
             return st.finished ? 0 : 1;
         }
@@ -137,7 +137,8 @@ struct Wizard
             return {};
         if (xl.disc && xl.disc != &v->discs[0])
             return std::string("The first image is ") + xl.disc->name + ". It belongs in the field below.";
-        if (const std::string conflict = versionConflict(installedVersion, *v); !conflict.empty())
+        // In the player data folder each version has its own place; elsewhere the files would mix.
+        if (const std::string conflict = versionConflict(installedVersion, *v); !conflict.empty() && base.playerDir.empty())
             return "Not possible: " + conflict + ".";
         if (base.versions.size() == 1 && v != &base.versions[0])
             return std::string("This game was built for the ") + base.versions[0].name + " version, not for " + v->name + ".";
@@ -159,6 +160,8 @@ struct Wizard
         o.xlIso = fromUtf8(xl.path);
         if (dw5.path[0])
             o.dw5Iso = fromUtf8(dw5.path);
+        if (installedVersion)
+            o.version = installedVersion; // built again when no XL image is given
         run = std::make_unique<SetupRun>(o);
         // (install mode runs Check + Extract only; see SetupOptions::installOnly)
         run->start();
@@ -185,7 +188,9 @@ struct Wizard
         ImGui::TextUnformatted(f.label);
         ImGui::PushID(f.label);
         // Installed (owner 2026-10-20): say so plainly instead of an empty field that looks like it needs input.
-        if (f.installed && !f.replace && f.path[0] == '\0')
+        // With an XL image of the other version, the installed DW5 disc is not the one that is meant.
+        const bool applies = f.installed && (&f == &xl || version() == installedVersion);
+        if (applies && !f.replace && f.path[0] == '\0')
         {
             ImGui::TextColored(ImVec4(0.45f, 0.85f, 0.45f, 1), "Installed and verified - no disc image needed.");
             if (!locked)
@@ -336,8 +341,10 @@ struct Wizard
             if (!running)
             {
                 ImGui::SameLine();
+                ImGui::BeginDisabled(st.logDir.empty());
                 if (ImGui::Button("Open the log folder", ImVec2(180.0f, 0.0f)))
-                    openFolder(base.effectiveLogDir(), actionError);
+                    openFolder(st.logDir, actionError);
+                ImGui::EndDisabled();
             }
             if (!actionError.empty())
                 ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.4f, 1), "%s", actionError.c_str());
@@ -355,7 +362,7 @@ struct Wizard
 
 } // namespace
 
-bool runWizardWindow(const WizardConfig &config)
+const GameVersion *runWizardWindow(const WizardConfig &config)
 {
     Wizard w;
     w.base = config.base;
@@ -367,7 +374,7 @@ bool runWizardWindow(const WizardConfig &config)
         w.xl.set(config.xlIso);
     if (!config.dw5Iso.empty())
         w.dw5.set(config.dw5Iso);
-    bool finished = false;
+    const GameVersion *finished = nullptr;
     // DW5XL-DEBUG: DW5XL_WIZARD_SHOT=<file.png> saves the window after one second (to look at it in tests).
     const char *shot = std::getenv("DW5XL_WIZARD_SHOT");
     int frames = 0;
@@ -382,7 +389,7 @@ bool runWizardWindow(const WizardConfig &config)
     {
         if (w.run && w.run->status().finished)
         {
-            finished = true;
+            finished = w.run->status().version;
             if (w.base.installOnly || config.closeWhenFinished)
                 break; // the game starts next
         }
@@ -410,6 +417,55 @@ bool runWizardWindow(const WizardConfig &config)
     rlImGuiShutdown();
     CloseWindow();
     return finished;
+}
+
+// ---- which version to play -------------------------------------------------------------------------------------------
+VersionChoice runVersionWindow(const fs::path &playerDir)
+{
+    VersionChoice choice;
+    const char *shot = std::getenv("DW5XL_WIZARD_SHOT"); // DW5XL-DEBUG: as in runWizardWindow
+    int frames = 0;
+    SetConfigFlags(FLAG_VSYNC_HINT);
+    InitWindow(520, 230, "DW5XL");
+    SetTargetFPS(30);
+    rlImGuiSetup(true);
+    ImGui::GetIO().IniFilename = nullptr;
+    ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+    while (!WindowShouldClose() && !choice.version)
+    {
+        BeginDrawing();
+        ClearBackground(Color{24, 26, 30, 255});
+        rlImGuiBegin();
+        ImGui::SetNextWindowPos(ImVec2(0, 0));
+        ImGui::SetNextWindowSize(ImVec2(float(GetScreenWidth()), float(GetScreenHeight())));
+        ImGui::Begin("version", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
+                                              ImGuiWindowFlags_NoSavedSettings);
+        ImGui::TextUnformatted("Dynasty Warriors 5 Xtreme Legends");
+        ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+        ImGui::TextWrapped("Which version? Each has its own saves and settings.");
+        ImGui::PopStyleColor();
+        ImGui::Spacing();
+        for (const auto &version : kGameVersions)
+        {
+            const bool installed = versionInstalled(playerDir, version);
+            const std::string label = installed ? std::string("Play ") + version.name
+                                                : std::string("Add ") + version.name + " from its disc...";
+            if (ImGui::Button(label.c_str(), ImVec2(-1.0f, 48.0f)))
+                choice = {&version, !installed};
+        }
+        ImGui::End();
+        rlImGuiEnd();
+        EndDrawing();
+        if (shot && *shot && ++frames == 30)
+        {
+            Image image = LoadImageFromScreen();
+            ExportImage(image, shot);
+            UnloadImage(image);
+        }
+    }
+    rlImGuiShutdown();
+    CloseWindow();
+    return choice;
 }
 
 // ---- the "insert disc" panel (inside the running game) -----------------------------------------------------------

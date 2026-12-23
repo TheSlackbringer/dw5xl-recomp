@@ -23,9 +23,18 @@ struct WizardConfig
     bool closeWhenFinished = false; // the release launcher: close the window when done (the game starts next)
 };
 
-// Runs the wizard in its own window until the player closes it. Returns true if a run finished; in install mode
-// the window then closes by itself so the game can start.
-bool runWizardWindow(const WizardConfig &config);
+// Runs the wizard in its own window until the player closes it. Returns the version a finished run set up, else
+// nullptr; in install mode the window then closes by itself so the game can start.
+const GameVersion *runWizardWindow(const WizardConfig &config);
+
+// The release launcher's question which version to play. The answer is a version, installed or (add) not yet;
+// no version when the player closed the window.
+struct VersionChoice
+{
+    const GameVersion *version = nullptr;
+    bool add = false;
+};
+VersionChoice runVersionWindow(const std::filesystem::path &playerDir);
 
 // The same run without a window, printing the steps; returns 0 when it finished.
 int runWizardConsole(const SetupOptions &options);

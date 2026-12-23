@@ -49,7 +49,11 @@ struct SetupOptions
     std::span<const GameVersion> versions = kGameVersions;
     // Set: the images are checked against exactly these discs instead ([0] the required one, [1] the optional one).
     std::span<const DiscSpec> discs;
-    // The version being set up. The Check step sets it; the later steps read it.
+    // Release: the player data folder. The version decides the folder below it (versionDataDir), which becomes
+    // `dataDir` when the run starts. Empty: everything is one version's, in `dataDir` or `root`.
+    std::filesystem::path playerDir;
+    // The version being set up. With `playerDir` and no XL image: the one to build again, chosen by the caller.
+    // Otherwise the run sets it before it starts; the steps read it.
     const GameVersion *version = &kPalVersion;
     // Player install (issue 011 v4): `root` is the player data folder; Check + Extract only, then each disc gets
     // its install marker. Generate / lift / build are the developer path and are skipped.
@@ -90,7 +94,8 @@ struct SetupStatus
     bool cancelled = false;
     std::string error;     // why it failed (names the step)
     std::filesystem::path executable;
-    const GameVersion *version = nullptr; // known once the Check step recognised it
+    const GameVersion *version = nullptr; // known once the run recognised it
+    std::filesystem::path logDir;         // where this run's logs are; empty when it stopped before writing any
     std::vector<std::string> log; // the last lines
 };
 

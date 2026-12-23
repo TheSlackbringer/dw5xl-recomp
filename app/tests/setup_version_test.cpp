@@ -123,8 +123,8 @@ int main()
         // Never mixed.
         refused(attempt(usXl, palDw5), "same version", "US XL with PAL DW5");
         refused(attempt(palXl, usDw5), "same version", "PAL XL with US DW5");
-        refused(attempt(usXl, {}, "PAL"), "One install holds one version", "US disc into a PAL install");
-        refused(attempt(palXl, {}, "US"), "One install holds one version", "PAL disc into a US install");
+        refused(attempt(usXl, {}, "PAL"), "Each version needs its own folder", "US disc into a PAL install");
+        refused(attempt(palXl, {}, "US"), "Each version needs its own folder", "PAL disc into a US install");
         st = attempt(usXl, {}, "US");
         require(st.version == &kUsVersion && st.step == Step::Extract, "US disc repairs a US install: " + st.error);
         refused(attempt(usDw5, {}), "Dynasty Warriors 5 (US", "the DW5 disc as the XL disc is named");
@@ -143,8 +143,8 @@ int main()
             static constexpr DiscSpec secondDiscs[] = {{"second", "x", kTestFiles}, {"second original", "y", kTestFiles}};
             static constexpr CodegenProfile firstCode[] = {{"main", "c", "game/x/FIRST", "m", "o"}};
             static constexpr CodegenProfile secondCode[] = {{"main", "c", "game/x/SECOND", "m", "o"}};
-            static constexpr GameVersion versions[] = {{"first", firstDiscs, firstCode, "recomp/first"},
-                                                       {"second", secondDiscs, secondCode, "recomp/second"}};
+            static constexpr GameVersion versions[] = {{"first", firstDiscs, firstCode, "recomp/first", ""},
+                                                       {"second", secondDiscs, secondCode, "recomp/second", "second"}};
             write(dir / "second.iso", buildImage());
             std::vector<std::string> seen;
             SetupSteps steps;
@@ -169,6 +169,71 @@ int main()
             st = run(o, steps);
             require(st.finished && seen == std::vector<std::string>(3, "second"),
                     "without the disc, the installed files decide: " + st.error);
+        }
+
+        // Side by side in one player data folder: PAL where it always was, US in its own folder.
+        {
+            const fs::path player = dir / "player";
+            require(versionDataDir(player, kPalVersion) == player && versionDataDir(player, kUsVersion) == player / "us",
+                    "the folders of the two versions");
+            static constexpr DiscSpec first[] = {{"first", "x", kTestFiles}, {"first original", "y", kTestFiles}};
+            static constexpr DiscFile secondFiles[] = {kTestFiles[0]};
+            static constexpr DiscFile strict[] = {{"A.BIN", 1u, "00"}};
+            static constexpr DiscSpec second[] = {{"second", "x", secondFiles}, {"second original", "y", strict}};
+            static constexpr CodegenProfile code[] = {{"main", "c", "game/x/MAIN", "m", "o"}};
+            static constexpr GameVersion both[] = {{"first", first, code, "recomp/first", ""},
+                                                   {"second", second, code, "recomp/second", "second"}};
+            std::vector<fs::path> builds;
+            SetupSteps steps;
+            steps.generate = steps.liftVu1 = [](const SetupOptions &, StepContext &, std::string &) { return true; };
+            steps.build = [&](const SetupOptions &o, StepContext &, fs::path &exe, std::string &) {
+                builds.push_back(o.effectiveBuildDir());
+                exe = o.effectiveBuildDir() / "game";
+                return true;
+            };
+            SetupOptions o;
+            o.root = dir / "package";
+            o.playerDir = player;
+            o.releaseId = "side-by-side";
+            o.xlIso = dir / "second.iso";
+            // The same image serves as either version's disc here, so each run may set up one of the two.
+            o.versions = std::span<const GameVersion>(both, 1);
+            require(run(o, steps).finished && builds.back() == player / "build", "the first version in the folder itself");
+            const std::vector<uint8_t> card = {'c', 'a', 'r', 'd'};
+            fs::create_directories(player / "game/x/mc0");
+            write(player / "game/x/mc0/save", card);
+            const auto stamp = slurp(player / "build/built-from.txt");
+            o.versions = std::span<const GameVersion>(both + 1, 1);
+            st = run(o, steps);
+            require(st.finished && st.version == &both[1] && builds.back() == player / "second/build" &&
+                        st.logDir.string().rfind((player / "second").string(), 0) == 0,
+                    "the second version in its own folder: " + st.error);
+            require(versionInstalled(player, both[0]) && versionInstalled(player, both[1]), "both installed");
+            require(slurp(player / "game/x/mc0/save") == card && !stamp.empty() &&
+                        slurp(player / "build/built-from.txt") == stamp && !fs::exists(player / "second/game/x/mc0"),
+                    "the first version's saves and finished build are untouched");
+            // A new release: each is built again without its disc, the one the launcher names.
+            o.xlIso.clear();
+            o.versions = both;
+            for (const auto &version : both)
+            {
+                o.version = &version;
+                st = run(o, steps);
+                require(st.finished && st.version == &version &&
+                            builds.back() == versionDataDir(player, version) / "build",
+                        std::string("rebuild of ") + version.name + ": " + st.error);
+            }
+            // A refused disc leaves the finished builds alone.
+            o.versions = kGameVersions;
+            o.version = &kPalVersion;
+            o.xlIso = dir / "US-dw5xl.iso";
+            o.dw5Iso = dir / "PAL-dw5.iso";
+            st = run(o, steps);
+            require(st.failed && contains(st.error, "same version") && slurp(player / "build/built-from.txt") == stamp,
+                    "mixed discs are refused before anything is marked unfinished: " + st.error);
+            require(!takeVersionChoiceRequest(player) && requestVersionChoice(player) && takeVersionChoiceRequest(player) &&
+                        !takeVersionChoiceRequest(player),
+                    "the game's request for the version window counts once");
         }
 
         // Code and build of each version stay apart.

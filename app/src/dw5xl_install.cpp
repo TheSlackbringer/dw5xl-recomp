@@ -37,6 +37,7 @@ void attachParentConsole(); // setup/wizard_console.cpp
 
 namespace {
 fs::path g_dataDir;                     // set when the game runs from the player data folder
+fs::path g_playerDir;                   // the player data folder, which holds the folders of both versions
 DiscWait g_discWait;                      // the game's DW5 disc check while the Insert-disc window is open
 std::atomic<bool> g_closeWindow{false};   // the requested disc is installed: close the Insert-disc window
 bool g_discsWindow = false;             // F10 (runtime/hotkeys.h)
@@ -84,6 +85,8 @@ bool dw5xlInstalledBoot(int argc, char **argv, fs::path &elf, int &exitCode)
         return false;
     }
 
+    const fs::path playerDir = data;
+    data = versionDataDir(playerDir, kThisVersion); // PAL and US live side by side
     SetupOptions options;
     options.root = data;
     options.installOnly = true;
@@ -169,6 +172,7 @@ bool dw5xlInstalledBoot(int argc, char **argv, fs::path &elf, int &exitCode)
     }
     std::fprintf(stderr, "[install] playing from %s\n", utf8(fs::current_path()).c_str());
     g_dataDir = data;
+    g_playerDir = playerDir;
     dw5xlStartOriginalCheck(data);
     elf = fs::path(".") / bootElfName();
     return true;
@@ -276,6 +280,14 @@ void drawOverlay()
                     if (g_checkResult.empty())
                         g_checkResult = "All installed files are there with the right sizes.";
                 }
+                ImGui::Spacing();
+                ImGui::Text("This is the %s version.", kThisVersion.name);
+                ImGui::SameLine();
+                if (ImGui::Button("Choose or add a version...", ImVec2(230.0f, 0.0f)))
+                    g_checkResult = requestVersionChoice(g_playerDir)
+                                        ? "Save your game and quit. The next start asks which version to play, PAL or US, "
+                                          "and lets you add the other one from its disc."
+                                        : "Cannot write to the player data folder.";
                 if (!g_checkResult.empty())
                     ImGui::TextWrapped("%s", g_checkResult.c_str());
             }

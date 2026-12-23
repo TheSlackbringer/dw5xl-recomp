@@ -300,12 +300,20 @@ void SetupRun::run()
     try
     {
         std::string error;
+        // Before anything is locked, written or marked as unfinished: the version decides the folder.
+        if(m_options.discs.empty())
+        {
+            if(!chooseVersion(error)) {fail(error);return;}
+            std::lock_guard lock(m_mutex);
+            m_status.version=m_options.version;
+        }
         auto lease=SetupLease::acquire(m_options.effectiveDataDir(),error);
         if(!lease) {fail(error);return;}
         const std::string run=ps2recomp::timing::newRunId();
         if(!m_options.releaseId.empty()) m_options.logDir=m_options.effectiveLogDir()/run;
         const fs::path logs=m_options.effectiveLogDir();
         fs::create_directories(logs);
+        {std::lock_guard lock(m_mutex);m_status.logDir=logs;}
         m_timingFile.open(logs/("setup-timing-"+run+".jsonl"),std::ios::binary);
         if(!m_timingFile) {fail("cannot open setup timing log");return;}
         m_timing=std::make_unique<ps2recomp::timing::Session>(m_timingFile,run,"dw5xl_setup",std::string(),[this] {
@@ -404,12 +412,17 @@ bool SetupRun::chooseVersion(std::string &error)
         const GameVersion *version = versionOf(disc, versions);
         return version ? version : versionOf(disc);
     };
+    const GameVersion *version = owner(recognise(m_options.xlIso));
+    if (!m_options.playerDir.empty())
+    {
+        if (!version)
+            version = m_options.version;
+        m_options.dataDir = versionDataDir(m_options.playerDir, *version);
+    }
     const fs::path data = m_options.effectiveDataDir();
     const GameVersion *installed = installedVersion(data, versions);
     if (!installed)
         installed = installedVersion(data);
-
-    const GameVersion *version = owner(recognise(m_options.xlIso));
     if (version)
     {
         if (error = versionConflict(installed, *version); !error.empty())
@@ -446,18 +459,7 @@ void SetupRun::runSteps()
 
     // Check: both images are recognised before anything is written.
     enter(Step::Check);
-    if (m_options.discs.empty())
-    {
-        std::string error;
-        if (!chooseVersion(error))
-        {
-            fail(error);
-            return;
-        }
-        ctx.log(std::string("version: ") + m_options.version->name);
-        std::lock_guard lock(m_mutex);
-        m_status.version = m_options.version;
-    }
+    ctx.log(std::string("version: ") + m_options.version->name);
     const auto discs = m_options.discs;
     ps2recomp::timing::Stage checkTime(ctx.timing(), "check", setupTiming);
     struct Image

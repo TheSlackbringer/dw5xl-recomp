@@ -1,6 +1,8 @@
 #include "game_version.h"
 #include "install_state.h"
 
+#include <fstream>
+
 namespace dw5xl::setup {
 namespace fs = std::filesystem;
 
@@ -11,6 +13,29 @@ const GameVersion *versionOf(const DiscSpec *disc, std::span<const GameVersion> 
             if (disc == &candidate)
                 return &version;
     return nullptr;
+}
+
+fs::path versionDataDir(const fs::path &playerDir, const GameVersion &version)
+{
+    return *version.dataFolder ? playerDir / version.dataFolder : playerDir;
+}
+
+bool versionInstalled(const fs::path &playerDir, const GameVersion &version)
+{
+    return installState(versionDataDir(playerDir, version), version.discs[0]) == InstallState::Installed;
+}
+
+bool requestVersionChoice(const fs::path &playerDir)
+{
+    std::ofstream out(playerDir / "choose-version", std::ios::trunc);
+    out << "the next start shows the version window\n";
+    return bool(out.flush());
+}
+
+bool takeVersionChoiceRequest(const fs::path &playerDir)
+{
+    std::error_code ec;
+    return fs::remove(playerDir / "choose-version", ec);
 }
 
 const GameVersion *installedVersion(const fs::path &dataDir, std::span<const GameVersion> versions)
@@ -39,8 +64,8 @@ std::string versionConflict(const GameVersion *installed, const GameVersion &wan
 {
     if (!installed || installed == &wanted)
         return {};
-    return std::string("the ") + installed->name + " version is installed here and this is a " + wanted.name +
-           " disc. One install holds one version; for both, start with another data folder (DW5XL_DATA_DIR)";
+    return std::string("this folder holds the ") + installed->name + " version and this is a " + wanted.name +
+           " disc. Each version needs its own folder";
 }
 
 } // namespace dw5xl::setup
