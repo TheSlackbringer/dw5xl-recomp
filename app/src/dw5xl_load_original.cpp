@@ -69,7 +69,7 @@ void dw5xlStartOriginalCheck(const std::filesystem::path &data)
 {
     dataDir = data;
     firstMenu = true;
-    try { check = std::async(std::launch::async, [data] { return checkOriginal(data); }); }
+    try { check = std::async(std::launch::async, [data] { return checkOriginal(data, kThisVersion.discs[1], DW5XL_DW5_SERIAL); }); }
     catch (const std::exception &) {
         std::fprintf(stderr, "[dw5xl:disc] could not start the DW5 check; manual Load Original remains available\n");
     }

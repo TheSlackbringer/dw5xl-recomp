@@ -1,0 +1,52 @@
+#pragma once
+// The versions of the game the setup can build (issue 068): PAL and US. A version is its two discs, the recompiler
+// profiles of its code and the option its build is configured with. The XL disc decides it; there is no setting.
+// One install holds one version.
+#include "codegen.h"
+#include "disc_setup.h"
+
+#include <filesystem>
+#include <span>
+#include <string>
+
+namespace dw5xl::setup {
+
+struct GameVersion
+{
+    const char *name;                         // also the value of the build option DW5XL_RELEASE
+    std::span<const DiscSpec> discs;          // [0] Xtreme Legends, [1] Dynasty Warriors 5 (for Load Original)
+    std::span<const CodegenProfile> profiles; // [0] is the main program
+    const char *recompFolder;                 // generated VU and IOP code goes below it, relative to the data folder
+};
+
+// The names are also in the install marker (install_state.cpp): changing one asks those players for the disc again.
+inline constexpr DiscSpec kPalDiscs[] = {
+    {"Dynasty Warriors 5 Xtreme Legends (PAL)", "dw5xl", kDw5xlPal},
+    {"Dynasty Warriors 5 (PAL, for Load Original)", "dw5", kDw5Pal},
+};
+inline constexpr DiscSpec kUsDiscs[] = {
+    {"Dynasty Warriors 5 Xtreme Legends (US)", "dw5xl", kDw5xlUs},
+    {"Dynasty Warriors 5 (US, for Load Original)", "dw5", kDw5Us},
+};
+inline constexpr GameVersion kGameVersions[] = {
+    {"PAL", kPalDiscs, kCodegenProfiles, "recomp/dw5xl"},
+    {"US", kUsDiscs, kCodegenProfilesUs, "recomp/dw5xl_us"},
+};
+inline constexpr const GameVersion &kPalVersion = kGameVersions[0];
+inline constexpr const GameVersion &kUsVersion = kGameVersions[1];
+
+// The version `disc` (one of the discs of `versions`) belongs to; nullptr for another disc.
+const GameVersion *versionOf(const DiscSpec *disc, std::span<const GameVersion> versions = kGameVersions);
+
+// The version whose XL disc was copied into the data folder, complete or not; nullptr when there is none.
+const GameVersion *installedVersion(const std::filesystem::path &dataDir,
+                                    std::span<const GameVersion> versions = kGameVersions);
+
+// Which disc of any of `versions` the image is; nullptr and the reason in `error` for another one.
+const DiscSpec *identifyAnyDisc(const IsoImage &iso, std::string &error,
+                                std::span<const GameVersion> versions = kGameVersions);
+
+// Why `wanted` cannot go into an install that holds `installed`; empty when it can.
+std::string versionConflict(const GameVersion *installed, const GameVersion &wanted);
+
+} // namespace dw5xl::setup

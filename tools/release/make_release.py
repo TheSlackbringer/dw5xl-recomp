@@ -37,8 +37,9 @@ and compiled for your PC. It is not an emulator.
 
 THIS DOWNLOAD CONTAINS NOTHING FROM THE GAME - no game files and no game code. It is a builder:
 on the first start it makes the game on your PC from your own disc. You need:
-  * Dynasty Warriors 5 Xtreme Legends, PAL (SLES-53860), as a disc image (.iso)
-  * optional, for "Load Original": Dynasty Warriors 5, PAL (SLES-53339), as a disc image
+  * Dynasty Warriors 5 Xtreme Legends, PAL (SLES-53860) or US (SLUS-21299), as a disc image (.iso)
+  * optional, for "Load Original": Dynasty Warriors 5 of the same version, PAL (SLES-53339)
+    or US (SLUS-21153), as a disc image
 You do not need to install anything: the compiler and all tools are in this folder.
 
 Play
@@ -319,8 +320,9 @@ def linux(build, recomp_build, sdk, ffmpeg, appimage_tools, test):
     (stage / 'BUILD_ID').write_text(version + '\n')
     (stage / 'README.txt').write_text(
         'Dynasty Warriors 5 Xtreme Legends - Linux builder\n\n'
-        'Make the AppImage executable in your file manager and open it. Choose your PAL XL disc image\n'
-        '(SLES-53860); optional DW5 (SLES-53339) enables Load Original. The first start builds the game\n'
+        'Make the AppImage executable in your file manager and open it. Choose your XL disc image,\n'
+        'PAL (SLES-53860) or US (SLUS-21299); optional DW5 of the same version, PAL (SLES-53339) or\n'
+        'US (SLUS-21153), enables Load Original. The first start builds the game\n'
         'from your own disc. The compiler and all build tools are included; no downloads are needed.\n'
         'Later starts open the game directly. Saves, settings, game data and logs stay in\n'
         '$XDG_DATA_HOME/dw5xl (normally ~/.local/share/dw5xl), separate from this AppImage.\n\n'

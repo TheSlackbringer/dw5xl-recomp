@@ -17,11 +17,6 @@ struct DiscSpec
     std::span<const DiscFile> files;
 };
 
-inline constexpr DiscSpec kSupportedDiscs[] = {
-    {"Dynasty Warriors 5 Xtreme Legends (PAL)", "dw5xl", kDw5xlPal},
-    {"Dynasty Warriors 5 (PAL, for Load Original)", "dw5", kDw5Pal},
-};
-
 // The supported disc this image is: every listed file present with the listed size. nullptr and a reason
 // (first missing or wrong-sized file) otherwise.
 const DiscSpec *identifyDisc(const IsoImage &iso, std::span<const DiscSpec> candidates, std::string &error);

@@ -94,11 +94,12 @@ SetupSteps defaultSetupSteps()
     SetupSteps s;
     s.generate = [](const SetupOptions &o, StepContext &c, std::string &error) {
         CodegenOptions options;options.reuse=o.reuseGenerated;options.force=o.forceGenerate;options.cancel=c.cancelFlag();
+        options.profiles=o.version->profiles;
         int current=0;
         // Weight profiles by their declared map entries. Within a profile, count analysis/output work,
         // never elapsed time; unknown discovery work reports activity without advancing this estimate.
         std::vector<double> weights;double totalWeight=0,before=0,within=0;
-        for(const auto &profile:kCodegenProfiles)
+        for(const auto &profile:o.version->profiles)
         {
             std::ifstream map(o.root/profile.ghidraCsv);std::string line;double rows=0;
             std::getline(map,line);
@@ -130,14 +131,14 @@ SetupSteps defaultSetupSteps()
         }, error, o.effectiveDataDir(), c.timing(), c.timingParent(),options);
     };
     s.liftVu1 = [](const SetupOptions &o, StepContext &c, std::string &error) {
-        const auto elf=o.effectiveDataDir()/kCodegenProfiles[0].input;
+        const auto elf=o.effectiveDataDir()/o.version->profiles[0].input;
         std::vector<CacheInput> runtimeInputs;
         std::string identityError;
         const bool known=vuRuntimeInputs(runtimeInputs,identityError) && std::string(vuProducerIdentity()).size()==64;
         for(bool vu0:{false,true})
         {
             const std::string kind=vu0?"vu0":"vu1";
-            const auto folder=o.effectiveDataDir()/"recomp/dw5xl"/kind;
+            const auto folder=o.effectiveDataDir()/o.version->recompFolder/kind;
             const auto record=o.effectiveDataDir()/"cache/generation"/(kind+".record");
             ps2recomp::timing::Stage stage(c.timing(),kind,c.timingParent());
             ps2recomp::timing::Stage validation(c.timing(),"cache_validation",stage.id(),kind);
@@ -202,7 +203,7 @@ SetupSteps defaultSetupSteps()
             std::map<std::string,std::string> files;
             if(!dw5xl::ioplift::generateIopModules(elf.parent_path()/"MODULES",files,error,
                                                    [&](const std::string &line){c.log("iop: "+line);})) return false;
-            const auto folder=o.effectiveDataDir()/"recomp/dw5xl/iop";
+            const auto folder=o.effectiveDataDir()/o.version->recompFolder/"iop";
             const auto scratch=o.effectiveDataDir()/"build-setup"/"iop";
             fs::remove_all(scratch);fs::create_directories(scratch);
             for(const auto &[name,bytes]:files)
@@ -225,7 +226,7 @@ SetupSteps defaultSetupSteps()
                              else c.progress(0.0,p.phase=="configure"?"configuring the build":"building and linking");
                          },
                          executable, error, c.cancelFlag(), o.dataDir.empty() ? fs::path() : o.dataDir / "recomp",
-                         c.timing(), c.timingParent());
+                         c.timing(), c.timingParent(), o.version->name);
     };
     return s;
 }
@@ -386,14 +387,78 @@ void SetupRun::run()
     catch(const std::exception &e) {fail(e.what());}
 }
 
+// The disc decides the version (issue 068): sets m_options.version and .discs, or says why these images cannot be used.
+// Images that cannot be read or are the wrong disc are left to the check after this, which names them.
+bool SetupRun::chooseVersion(std::string &error)
+{
+    const auto versions = m_options.versions;
+    const auto recognise = [&](const fs::path &path) -> const DiscSpec * {
+        IsoImage iso;
+        std::string ignored;
+        if (path.empty() || !iso.open(path, ignored))
+            return nullptr;
+        const DiscSpec *disc = identifyAnyDisc(iso, ignored, versions);
+        return disc ? disc : identifyAnyDisc(iso, ignored);
+    };
+    const auto owner = [&](const DiscSpec *disc) {
+        const GameVersion *version = versionOf(disc, versions);
+        return version ? version : versionOf(disc);
+    };
+    const fs::path data = m_options.effectiveDataDir();
+    const GameVersion *installed = installedVersion(data, versions);
+    if (!installed)
+        installed = installedVersion(data);
+
+    const GameVersion *version = owner(recognise(m_options.xlIso));
+    if (version)
+    {
+        if (error = versionConflict(installed, *version); !error.empty())
+        {
+            error = m_options.xlIso.filename().string() + ": " + error;
+            return false;
+        }
+    }
+    else
+        version = installed ? installed : &versions[0];
+    const bool allowed = std::any_of(versions.begin(), versions.end(), [&](const GameVersion &v) { return &v == version; });
+    if (!allowed)
+    {
+        error = std::string("this game was built for the ") + versions[0].name + " version, not for the " + version->name +
+                " version";
+        return false;
+    }
+    const DiscSpec *dw5 = recognise(m_options.dw5Iso);
+    if (const GameVersion *other = owner(dw5); other && other != version && dw5 == &other->discs[1])
+    {
+        error = m_options.dw5Iso.filename().string() + " is " + dw5->name + ", but the game is the " + version->name +
+                " version: both discs must be the same version";
+        return false;
+    }
+    m_options.version = version;
+    m_options.discs = version->discs;
+    return true;
+}
+
 void SetupRun::runSteps()
 {
     StepContext ctx(*this);
     const uint64_t setupTiming = m_timingParent;
-    const auto &discs = m_options.discs;
 
     // Check: both images are recognised before anything is written.
     enter(Step::Check);
+    if (m_options.discs.empty())
+    {
+        std::string error;
+        if (!chooseVersion(error))
+        {
+            fail(error);
+            return;
+        }
+        ctx.log(std::string("version: ") + m_options.version->name);
+        std::lock_guard lock(m_mutex);
+        m_status.version = m_options.version;
+    }
+    const auto discs = m_options.discs;
     ps2recomp::timing::Stage checkTime(ctx.timing(), "check", setupTiming);
     struct Image
     {
@@ -440,7 +505,11 @@ void SetupRun::runSteps()
         const DiscSpec one[] = {*image.disc};
         if (!identifyDisc(image.iso, one, error))
         {
-            fail(image.path.filename().string() + " is not " + image.disc->name + ": " + error);
+            std::string ignored;
+            const DiscSpec *other = identifyAnyDisc(image.iso, ignored);
+            fail(image.path.filename().string() +
+                 (other ? std::string(" is ") + other->name + ", not " + image.disc->name
+                        : std::string(" is not ") + image.disc->name + ": " + error));
             return;
         }
         ctx.log(image.path.filename().string() + ": " + image.disc->name);

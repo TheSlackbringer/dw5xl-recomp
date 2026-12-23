@@ -110,7 +110,8 @@ int main(int argc, char **argv)
         game = options.effectiveBuildDir() / (kWindows ? "dw5xl.exe" : "dw5xl");
         stamp = options.effectiveBuildDir() / "built-from.txt";
     }
-    const auto installed = [&] { return installState(data, kSupportedDiscs[0]) == InstallState::Installed; };
+    const GameVersion *version = installedVersion(options.effectiveDataDir()); // PAL or US; nullptr: no disc copied yet
+    const auto installed = [&] { return version && installState(data, version->discs[0]) == InstallState::Installed; };
     const auto startGame = [&] {
 #ifndef _WIN32
         // Keep the AppImage mount alive while the game uses its bundled libraries.
@@ -153,10 +154,11 @@ int main(int argc, char **argv)
         return rc;
     }
     WizardConfig config{options, layoutError, args.xlIso, args.dw5Iso};
+    config.installed = version;
     if (!release.empty())
     {
         config.discInstalled = installed();
-        config.dw5Installed = installState(data, kSupportedDiscs[1]) == InstallState::Installed;
+        config.dw5Installed = version && installState(data, version->discs[1]) == InstallState::Installed;
         config.closeWhenFinished = true;
     }
     if (runWizardWindow(config) && !release.empty())

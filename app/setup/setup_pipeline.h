@@ -3,7 +3,7 @@
 // window and its command-line mode. Steps: check the disc image(s) → extract → generate the game's C++ → lift the
 // VU1 code → compile. Runs on its own thread; the caller polls status() and may cancel().
 #include "build_game.h"
-#include "disc_setup.h"
+#include "game_version.h"
 
 #include <atomic>
 #include <filesystem>
@@ -39,14 +39,18 @@ double overallProgress(const std::vector<Step> &plan, Step current, double fract
 struct SetupOptions
 {
     std::filesystem::path root;       // project / release root (contains app/, recomp/, game/)
-    std::filesystem::path xlIso;      // Dynasty Warriors 5 Xtreme Legends (PAL), required
-    std::filesystem::path dw5Iso;     // Dynasty Warriors 5 (PAL), optional (Load Original)
+    std::filesystem::path xlIso;      // Dynasty Warriors 5 Xtreme Legends (PAL or US), required
+    std::filesystem::path dw5Iso;     // Dynasty Warriors 5 of the same version, optional (Load Original)
     std::filesystem::path recompiler; // ps2_recomp(.exe)
     BuildTools tools;
     std::filesystem::path buildDir;   // empty: root/app/build
     std::filesystem::path logDir;     // empty: root/logs/setup
-    // Discs the images are checked against: [0] the required one, [1] the optional one.
-    std::span<const DiscSpec> discs = kSupportedDiscs;
+    // The versions this run may set up; the XL image, or without one the installed files, decides which.
+    std::span<const GameVersion> versions = kGameVersions;
+    // Set: the images are checked against exactly these discs instead ([0] the required one, [1] the optional one).
+    std::span<const DiscSpec> discs;
+    // The version being set up. The Check step sets it; the later steps read it.
+    const GameVersion *version = &kPalVersion;
     // Player install (issue 011 v4): `root` is the player data folder; Check + Extract only, then each disc gets
     // its install marker. Generate / lift / build are the developer path and are skipped.
     bool installOnly = false;
@@ -86,6 +90,7 @@ struct SetupStatus
     bool cancelled = false;
     std::string error;     // why it failed (names the step)
     std::filesystem::path executable;
+    const GameVersion *version = nullptr; // known once the Check step recognised it
     std::vector<std::string> log; // the last lines
 };
 
@@ -136,6 +141,7 @@ private:
     void runSteps();
     void enter(Step step);
     bool fail(const std::string &error);
+    bool chooseVersion(std::string &error);
 
     SetupOptions m_options;
     SetupSteps m_steps;

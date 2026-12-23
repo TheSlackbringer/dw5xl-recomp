@@ -17,6 +17,8 @@ bsdtar -xf "/path/to/your/XL-disc.iso" -C game/dw5xl
 
 `SLES_538.60`, `SYSTEM.CNF` and the overlay files must be in that directory. Optionally extract your original DW5 disc into `game/dw5/`, with `SLES_533.39` directly inside it. Keep all extracted assets; the executable alone is insufficient.
 
+The US discs work the same way, with `SLUS_212.99` and `SLUS_211.53`, and `-DDW5XL_RELEASE=US` when configuring; see [tools/us/README.md](tools/us/README.md).
+
 ### 2. Generate the native game code
 
 ```sh

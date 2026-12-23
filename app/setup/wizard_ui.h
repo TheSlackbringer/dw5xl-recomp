@@ -17,6 +17,7 @@ struct WizardConfig
     SetupOptions base;       // base.installOnly: the player install (check + extract), else the developer build
     std::string layoutError; // shown instead of allowing a start (incomplete package)
     std::filesystem::path xlIso, dw5Iso; // prefilled fields
+    const GameVersion *installed = nullptr; // the version whose XL files are in the data folder, complete or not
     bool discInstalled = false;     // the XL files are already in the data folder: Start works without an image
     bool dw5Installed = false;      // the DW5 files (Load Original) are already in the data folder
     bool closeWhenFinished = false; // the release launcher: close the window when done (the game starts next)

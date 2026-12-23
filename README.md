@@ -8,13 +8,13 @@
   <img alt="graphics: Vulkan" src="https://img.shields.io/badge/graphics-Vulkan-ac162c">
   <a href="LICENSE"><img alt="license: GPL-3.0" src="https://img.shields.io/badge/license-GPL--3.0-6a9a1f"></a>
   <img alt="status: playable (beta)" src="https://img.shields.io/badge/status-playable%20(beta)-e6a200">
-  <img alt="disc: PAL SLES-53860" src="https://img.shields.io/badge/disc-PAL%20SLES--53860-555">
+  <img alt="disc: PAL SLES-53860 or US SLUS-21299" src="https://img.shields.io/badge/disc-PAL%20SLES--53860%20%7C%20US%20SLUS--21299-555">
 </p>
 
 A native PC port of **Dynasty Warriors 5: Xtreme Legends** for the PlayStation 2, built with PS2Recomp: the game's code is translated into C++ and runs natively, with graphics on **Vulkan through paraLLEl-GS**. Windows and Linux releases build the game on your PC from your own disc.
 
 > [!IMPORTANT]
-> You need your own legal copy of **Dynasty Warriors 5: Xtreme Legends** (English PAL, `SLES_538.60`). Nothing from the game is in this repository or in its releases: no disc images, game executables, IRX modules, game assets or translated game code.
+> You need your own legal copy of **Dynasty Warriors 5: Xtreme Legends** (English PAL, `SLES_538.60`, or US, `SLUS_212.99`). Nothing from the game is in this repository or in its releases: no disc images, game executables, IRX modules, game assets or translated game code.
 
 ## Status
 
@@ -24,12 +24,12 @@ A native PC port of **Dynasty Warriors 5: Xtreme Legends** for the PlayStation 2
 
 ## What you need
 
-- **Dynasty Warriors 5: Xtreme Legends**, English PAL (`SLES_538.60`), as an `.iso`. Required.
-- Optional: **Dynasty Warriors 5**, English PAL (`SLES_533.39`), to unlock the original game's Musou and Free modes through **Load Original** in the game.
+- **Dynasty Warriors 5: Xtreme Legends**, English PAL (`SLES_538.60`) or US (`SLUS_212.99`), as an `.iso`. Required.
+- Optional: **Dynasty Warriors 5** of the same version, English PAL (`SLES_533.39`) or US (`SLUS_211.53`), to unlock the original game's Musou and Free modes through **Load Original** in the game.
 - A 64-bit CPU with AVX2 (Intel since 2013, AMD Ryzen) and a graphics card with a current Vulkan driver; about 10 GB of free space.
 - Windows 10 (1903 or newer) / 11, or Linux with glibc 2.31 or newer.
 
-Other regions and revisions are not supported (every file is checked against known checksums).
+Your disc decides the version. One install holds one version, and PAL and US discs cannot be mixed. Other regions and revisions are not supported (every file is checked against known checksums).
 
 ## Playing
 

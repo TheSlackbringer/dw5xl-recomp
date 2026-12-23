@@ -3,6 +3,7 @@
 // Runs the recompiler on the main program and the three overlays from the player's own extracted disc.
 #include <filesystem>
 #include <functional>
+#include <span>
 #include <string>
 #include <atomic>
 #include "stage_timing.h"
@@ -28,6 +29,7 @@ struct CodegenOptions
     bool reuse=false, force=false;
     const std::atomic<bool> *cancel=nullptr;
     std::function<void(const CodegenProgress &)> activity;
+    std::span<const CodegenProfile> profiles; // empty: kCodegenProfiles
 };
 
 inline constexpr CodegenProfile kCodegenProfiles[] = {
@@ -39,6 +41,18 @@ inline constexpr CodegenProfile kCodegenProfiles[] = {
      "recomp/dw5xl/overlays/ovl01/ghidra_functions.code.csv", "recomp/dw5xl/overlays/ovl01/output"},
     {"ovl02", "recomp/dw5xl/overlays/ovl02/ovl02.toml", "game/dw5xl/OVL_02.BIN",
      "recomp/dw5xl/overlays/ovl02/ghidra_functions.code.csv", "recomp/dw5xl/overlays/ovl02/output"},
+};
+
+// The same for the US disc (issue 068).
+inline constexpr CodegenProfile kCodegenProfilesUs[] = {
+    {"main", "recomp/dw5xl_us/dw5xl_us.toml", "game/dw5xl/SLUS_212.99", "recomp/dw5xl_us/ghidra_functions.code.csv",
+     "recomp/dw5xl_us/output"},
+    {"ovl00", "recomp/dw5xl_us/overlays/ovl00/ovl00.toml", "game/dw5xl/OVL_00.BIN", "recomp/dw5xl_us/overlays/ovl00/ghidra_functions.code.csv",
+     "recomp/dw5xl_us/overlays/ovl00/output"},
+    {"ovl01", "recomp/dw5xl_us/overlays/ovl01/ovl01.toml", "game/dw5xl/OVL_01.BIN", "recomp/dw5xl_us/overlays/ovl01/ghidra_functions.code.csv",
+     "recomp/dw5xl_us/overlays/ovl01/output"},
+    {"ovl02", "recomp/dw5xl_us/overlays/ovl02/ovl02.toml", "game/dw5xl/OVL_02.BIN", "recomp/dw5xl_us/overlays/ovl02/ghidra_functions.code.csv",
+     "recomp/dw5xl_us/overlays/ovl02/output"},
 };
 
 // Rewrites the input / ghidra_output / output lines of a recompiler configuration (TOML text) to the given paths.

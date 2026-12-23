@@ -231,7 +231,7 @@ add_library(dw5xl_iop_translator OBJECT setup/ioplift/iop_translator.cpp setup/i
 target_include_directories(dw5xl_iop_translator PUBLIC setup/ioplift "${PS2RECOMP_DIR}/ps2xIOP/include"
     PRIVATE "${PS2RECOMP_DIR}/ps2xIOP/src")
 target_link_libraries(dw5xl_iop_translator PRIVATE ps2_iop)
-add_library(dw5xl_setup_core STATIC setup/iso9660.cpp setup/disc_setup.cpp setup/run_process.cpp setup/codegen.cpp
+add_library(dw5xl_setup_core STATIC setup/iso9660.cpp setup/disc_setup.cpp setup/game_version.cpp setup/run_process.cpp setup/codegen.cpp
     setup/build_game.cpp setup/install_state.cpp setup/load_original.cpp setup/setup_layout.cpp setup/setup_pipeline.cpp setup/setup_cache.cpp
     $<TARGET_OBJECTS:dw5xl_vu_generator> $<TARGET_OBJECTS:dw5xl_iop_translator>)
 add_dependencies(dw5xl_setup_core dw5xl_vu_identity)
@@ -291,6 +291,9 @@ if(DW5XL_BUILD_TESTS)
     add_executable(dw5xl_setup_install_test tests/setup_install_test.cpp)
     target_link_libraries(dw5xl_setup_install_test PRIVATE dw5xl_setup_core)
     add_test(NAME setup_install COMMAND dw5xl_setup_install_test)
+    add_executable(dw5xl_setup_version_test tests/setup_version_test.cpp)
+    target_link_libraries(dw5xl_setup_version_test PRIVATE dw5xl_setup_core)
+    add_test(NAME setup_version COMMAND dw5xl_setup_version_test)
     add_executable(dw5xl_load_original_test tests/load_original_test.cpp)
     target_link_libraries(dw5xl_load_original_test PRIVATE dw5xl_setup_core)
     add_test(NAME load_original COMMAND dw5xl_load_original_test)

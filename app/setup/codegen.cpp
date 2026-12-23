@@ -181,10 +181,11 @@ bool generateCode(const fs::path &root, const fs::path &recompiler, const fs::pa
     std::string producerError;
     if(options.reuse && !translatorInputs(exe,root,logDir/"producer.log",producer,producerError,options.cancel))
         producer.clear(); // unknown dependencies are a conservative miss
-    const int count = int(std::size(kCodegenProfiles));
+    const std::span<const CodegenProfile> profiles = options.profiles.empty() ? kCodegenProfiles : options.profiles;
+    const int count = int(profiles.size());
     for (int i = 0; i < count; ++i)
     {
-        const auto &profile = kCodegenProfiles[i];
+        const auto &profile = profiles[i];
         ps2recomp::timing::Stage profileTime(timing, "profile", timingParent, profile.name);
         auto activity=[&](const std::string &stage,uint64_t done=0,uint64_t total=0) {
             if(options.activity) options.activity({profile.name,stage,done,total});

@@ -38,10 +38,11 @@ ProcessResult runWithProgress(const fs::path &program, const std::vector<std::st
 } // namespace
 
 std::vector<std::string> gameConfigureArgs(const fs::path &root, const fs::path &buildDir, const BuildTools &tools,
-                                           const fs::path &recompRoot)
+                                           const fs::path &recompRoot, const std::string &version)
 {
     std::vector<std::string> args = {"-S", utf8(root / "app"), "-B", utf8(buildDir), "-G", "Ninja",
-                                     "-DCMAKE_BUILD_TYPE=Release", "-DDW5XL_BUILD_GAME=ON", "-DDW5XL_BUILD_TESTS=OFF",
+                                     "-DCMAKE_BUILD_TYPE=Release", "-DDW5XL_BUILD_GAME=ON", "-DDW5XL_RELEASE=" + version,
+                                     "-DDW5XL_BUILD_TESTS=OFF",
                                      "-DPS2X_ENABLE_SCCACHE=OFF", "-DPS2X_ENABLE_AGRESSIVE_LOGS=OFF",
                                      "-DPS2X_ENABLE_VULKAN_GS=ON",
                                      "-DPS2X_PARALLEL_GS_SOURCE_DIR=" + utf8(root / "app" / "deps" / "parallel-gs")};
@@ -150,7 +151,7 @@ std::string toolchainIdentity(const fs::path &root,const BuildTools &tools,std::
 bool buildGame(const fs::path &root, const fs::path &buildDir, const BuildTools &tools, const fs::path &logFile,
                const std::function<void(const BuildProgress &)> &progress, fs::path &executable, std::string &error,
                const std::atomic<bool> *cancel, const fs::path &recompRoot,
-               ps2recomp::timing::Session *timing, uint64_t timingParent)
+               ps2recomp::timing::Session *timing, uint64_t timingParent, const std::string &version)
 {
     std::error_code ec;
     fs::create_directories(buildDir, ec);
@@ -177,7 +178,7 @@ bool buildGame(const fs::path &root, const fs::path &buildDir, const BuildTools 
     toolIdentityTime.finish();
     ps2recomp::timing::Stage configureTime(timing, "configure", timingParent);
     const ProcessResult configure =
-        runWithProgress(tools.cmake, gameConfigureArgs(root, buildDir, tools, recompRoot), root, logFile, "configure", progress,
+        runWithProgress(tools.cmake, gameConfigureArgs(root, buildDir, tools, recompRoot, version), root, logFile, "configure", progress,
                         cancel);
     configureTime.finish(configure.started && configure.exitCode == 0 ? "success" : configure.cancelled ? "cancelled" : "failed");
     if (configure.cancelled)

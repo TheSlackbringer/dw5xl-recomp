@@ -37,16 +37,12 @@ const DiscSpec *probe(const fs::path &image, std::string &message)
         return message.clear(), nullptr;
     if (!iso.open(image, error))
         return message = "not a disc image: " + error, nullptr;
-    for (const auto &disc : kSupportedDiscs)
-    {
-        const DiscSpec one[] = {disc};
-        if (identifyDisc(iso, one, error))
-            return message = disc.name, &disc;
-    }
-    return message = "not a supported disc (only the PAL discs work)", nullptr;
+    if (const DiscSpec *disc = identifyAnyDisc(iso, error))
+        return message = disc->name, disc;
+    return message = "not a supported disc (only the English PAL and the US discs work)", nullptr;
 }
 
-fs::path gameFolder(const fs::path &root) { return root / "game" / kSupportedDiscs[0].folder; }
+fs::path gameFolder(const fs::path &root) { return root / "game" / kPalVersion.discs[0].folder; }
 
 bool openFolder(const fs::path &dir, std::string &error)
 {
@@ -123,16 +119,38 @@ struct Wizard
 {
     SetupOptions base; // base.installOnly: player install
     std::string layoutError;
-    DiscField xl{"Dynasty Warriors 5 Xtreme Legends (PAL) disc image"};
-    DiscField dw5{"Dynasty Warriors 5 (PAL) disc image - optional, for Load Original"};
+    const GameVersion *installedVersion = nullptr;
+    DiscField xl{"Dynasty Warriors 5 Xtreme Legends (PAL or US) disc image"};
+    DiscField dw5{"Dynasty Warriors 5 (same version) disc image - optional, for Load Original"};
     std::unique_ptr<SetupRun> run;
     std::chrono::steady_clock::time_point started;
     std::string actionError;
 
+    // The version this run would set up: the XL image's, without one the installed files'. nullptr: not known yet.
+    const GameVersion *version() const { return xl.path[0] == '\0' ? installedVersion : versionOf(xl.disc); }
+
+    // Why the chosen images do not fit together or into this install; empty when they do.
+    std::string mismatch() const
+    {
+        const GameVersion *v = version();
+        if (!v)
+            return {};
+        if (xl.disc && xl.disc != &v->discs[0])
+            return std::string("The first image is ") + xl.disc->name + ". It belongs in the field below.";
+        if (const std::string conflict = versionConflict(installedVersion, *v); !conflict.empty())
+            return "Not possible: " + conflict + ".";
+        if (base.versions.size() == 1 && v != &base.versions[0])
+            return std::string("This game was built for the ") + base.versions[0].name + " version, not for " + v->name + ".";
+        if (dw5.disc && dw5.disc != &v->discs[1])
+            return std::string("The game is the ") + v->name + " version, so it needs " + v->discs[1].name + ", not " +
+                   dw5.disc->name + ".";
+        return {};
+    }
+
     bool canStart() const
     {
-        const bool xlOk = xl.disc == &kSupportedDiscs[0] || (xl.installed && xl.path[0] == '\0');
-        return layoutError.empty() && xlOk && (dw5.path[0] == '\0' || dw5.disc == &kSupportedDiscs[1]);
+        const bool xlOk = xl.disc != nullptr || (xl.installed && xl.path[0] == '\0');
+        return layoutError.empty() && xlOk && version() && (dw5.path[0] == '\0' || dw5.disc) && mismatch().empty();
     }
 
     void start()
@@ -153,9 +171,10 @@ struct Wizard
     {
         std::string message;
         const DiscSpec *disc = probe(p, message);
-        if (disc == &kSupportedDiscs[1])
+        const GameVersion *v = versionOf(disc);
+        if (v && disc == &v->discs[1])
             dw5.set(p);
-        else if (disc == &kSupportedDiscs[0] || xl.path[0] == '\0')
+        else if (v || xl.path[0] == '\0')
             xl.set(p);
         else
             dw5.set(p);
@@ -266,6 +285,13 @@ struct Wizard
         }
         discRow(xl, running);
         discRow(dw5, running);
+        if (const std::string problem = running ? std::string() : mismatch(); !problem.empty())
+        {
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.45f, 0.4f, 1));
+            ImGui::TextWrapped("%s", problem.c_str());
+            ImGui::PopStyleColor();
+            ImGui::Spacing();
+        }
 
         if (!run)
         {
@@ -294,8 +320,8 @@ struct Wizard
             {
                 ImGui::TextColored(ImVec4(0.45f, 0.85f, 0.45f, 1), "Ready. The game is in %s",
                                    utf8(gameFolder(base.root)).c_str());
-                if (ImGui::Button("Play", ImVec2(140.0f, 0.0f)))
-                    launchDetached(st.executable, {"./" + utf8(fs::path(kCodegenProfiles[0].input).filename())},
+                if (ImGui::Button("Play", ImVec2(140.0f, 0.0f)) && st.version)
+                    launchDetached(st.executable, {"./" + utf8(fs::path(st.version->profiles[0].input).filename())},
                                    gameFolder(base.root), actionError);
             }
             else
@@ -334,6 +360,7 @@ bool runWizardWindow(const WizardConfig &config)
     Wizard w;
     w.base = config.base;
     w.layoutError = config.layoutError;
+    w.installedVersion = config.installed;
     w.xl.installed = config.discInstalled;
     w.dw5.installed = config.dw5Installed;
     if (!config.xlIso.empty())

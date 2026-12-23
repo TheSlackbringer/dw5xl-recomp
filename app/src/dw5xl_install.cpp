@@ -43,7 +43,8 @@ bool g_discsWindow = false;             // F10 (runtime/hotkeys.h)
 std::unique_ptr<DiscInstallPanel> g_panel;
 std::string g_checkResult;
 
-fs::path bootElfName() { return fs::path(kCodegenProfiles[0].input).filename(); }
+const DiscSpec &dw5Disc() { return kThisVersion.discs[1]; }
+fs::path bootElfName() { return fs::path(kThisVersion.profiles[0].input).filename(); }
 
 // Without a console (a Windows window program, or started from a desktop shortcut) the log goes to a file.
 void logToFile(const fs::path &dataDir)
@@ -86,6 +87,7 @@ bool dw5xlInstalledBoot(int argc, char **argv, fs::path &elf, int &exitCode)
     SetupOptions options;
     options.root = data;
     options.installOnly = true;
+    options.versions = std::span<const GameVersion>(&kThisVersion, 1);
     options.logDir = data / "logs";
 
     fs::path xlIso, dw5Iso, addDisc;
@@ -110,16 +112,18 @@ bool dw5xlInstalledBoot(int argc, char **argv, fs::path &elf, int &exitCode)
         std::string error;
         const DiscSpec *disc = nullptr;
         if (iso.open(addDisc, error))
-            for (const auto &candidate : kSupportedDiscs)
-            {
-                const DiscSpec one[] = {candidate};
-                if (identifyDisc(iso, one, error))
-                    disc = &candidate;
-            }
+            disc = identifyAnyDisc(iso, error);
         iso.close();
         if (!disc)
         {
             std::fprintf(stderr, "%s is not a supported disc\n", utf8(addDisc).c_str());
+            exitCode = 1;
+            return false;
+        }
+        if (versionOf(disc) != &kThisVersion)
+        {
+            std::fprintf(stderr, "%s is %s: this game is the %s version\n", utf8(addDisc).c_str(), disc->name,
+                         kThisVersion.name);
             exitCode = 1;
             return false;
         }
@@ -140,12 +144,14 @@ bool dw5xlInstalledBoot(int argc, char **argv, fs::path &elf, int &exitCode)
     }
 
     std::string problem;
-    const InstallState state = installState(data, kSupportedDiscs[0], &problem);
+    const InstallState state = installState(data, kThisVersion.discs[0], &problem);
     if (state != InstallState::Installed)
     {
         if (state == InstallState::Incomplete)
             std::fprintf(stderr, "[install] the installed game files need a repair: %s\n", problem.c_str());
-        if (!runWizardWindow(WizardConfig{options, {}, {}, {}}))
+        WizardConfig config{options, {}, {}, {}};
+        config.installed = installedVersion(data);
+        if (!runWizardWindow(config))
         {
             exitCode = 0; // the player closed the wizard
             return false;
@@ -154,7 +160,7 @@ bool dw5xlInstalledBoot(int argc, char **argv, fs::path &elf, int &exitCode)
 
     logToFile(data);
     std::error_code ec;
-    fs::current_path(discFolder(data, kSupportedDiscs[0]), ec);
+    fs::current_path(discFolder(data, kThisVersion.discs[0]), ec);
     if (ec)
     {
         std::fprintf(stderr, "[install] cannot open the game folder: %s\n", ec.message().c_str());
@@ -180,18 +186,18 @@ bool dw5xlDiscNotReady(uint32_t which)
     const auto now = std::chrono::steady_clock::now();
     if (!g_discWait.waiting() || now - lastCheck > std::chrono::seconds(1)) // the window's install, or --add-disc
     {
-        installed = installState(g_dataDir, kSupportedDiscs[1]) == InstallState::Installed;
+        installed = installState(g_dataDir, dw5Disc()) == InstallState::Installed;
         lastCheck = now;
     }
     DiscWait::Event event;
     const bool notReady = g_discWait.notReady(installed, event);
     if (event == DiscWait::Event::WindowOpened)
         std::fprintf(stderr, "[install] the game asks for %s: Insert-disc window open, drive not ready\n",
-                     kSupportedDiscs[1].name);
+                     dw5Disc().name);
     else if (event == DiscWait::Event::DiscReady)
     {
         g_closeWindow = true;
-        std::fprintf(stderr, "[install] %s installed: drive ready, the game continues\n", kSupportedDiscs[1].name);
+        std::fprintf(stderr, "[install] %s installed: drive ready, the game continues\n", dw5Disc().name);
     }
     return notReady;
 }
@@ -204,8 +210,6 @@ void dw5xlDiscChecked(uint32_t which)
 }
 
 namespace {
-const DiscSpec &dw5Disc() { return kSupportedDiscs[1]; }
-
 bool overlayWanted()
 {
     if (IsKeyPressed(ps2x::hotkeys::key(ps2x::hotkeys::Action::Discs)))
@@ -247,7 +251,7 @@ void drawOverlay()
         }
         else
         {
-            for (const auto &disc : kSupportedDiscs)
+            for (const auto &disc : kThisVersion.discs)
             {
                 std::string problem;
                 const InstallState state = installState(g_dataDir, disc, &problem);
@@ -263,7 +267,7 @@ void drawOverlay()
                 if (ImGui::Button("Check the files", ImVec2(160.0f, 0.0f)))
                 {
                     g_checkResult.clear();
-                    for (const auto &disc : kSupportedDiscs)
+                    for (const auto &disc : kThisVersion.discs)
                     {
                         std::string problem;
                         if (installState(g_dataDir, disc, &problem) == InstallState::Incomplete)
