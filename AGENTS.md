@@ -4,8 +4,7 @@ Static recompilation of **Dynasty Warriors 5 Xtreme Legends** to a native progra
 and the Vulkan paraLLEl-GS renderer. GitHub: TheSlackbringer/dw5xl-recomp.
 
 **Goal:** XL fully playable natively, including **Load Original** (DW5 disc) and movies.
-**Discs:** PAL `SLES_538.60` is supported. US `SLUS_212.99` is planned (issue 068): same game, same features, nothing
-extra.
+**Discs:** PAL `SLES_538.60` and US `SLUS_212.99` are supported: same game, same features, nothing extra.
 
 **Read first:** this file → the index `notes/issues/README.md` ("Waiting for you") → the issue's `spec.md` and
 `work.md`.
