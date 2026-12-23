@@ -6,6 +6,9 @@
   "type": "recomp",
   "status": "playable",
   "toolchain": "Ps2recomp",
-  "original": { "region": "Europe", "serial": "SLES-53860" },
+  "original": [
+    { "region": "Europe", "serial": "SLES-53860" },
+    { "region": "USA", "serial": "SLUS-21299" }
+  ],
   "targets": ["Linux", "Windows"]
 }

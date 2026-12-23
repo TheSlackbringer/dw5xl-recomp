@@ -8,16 +8,21 @@ Run the following from the repository root. You need an x86-64 CPU supporting x8
 
 ### 1. Prepare your disc files
 
-Extract your XL disc into `game/dw5xl/`, preserving its directory structure. For example, using `bsdtar`:
+Extract your XL disc, PAL or US, into `game/dw5xl/`, preserving its directory structure. For example, using `bsdtar`:
 
 ```sh
 mkdir -p game/dw5xl
 bsdtar -xf "/path/to/your/XL-disc.iso" -C game/dw5xl
 ```
 
-`SLES_538.60`, `SYSTEM.CNF` and the overlay files must be in that directory. Optionally extract your original DW5 disc into `game/dw5/`, with `SLES_533.39` directly inside it. Keep all extracted assets; the executable alone is insufficient.
+The game's executable, `SYSTEM.CNF` and the overlay files must be in that directory. Optionally extract your original DW5 disc of the same version into `game/dw5/`, with its executable directly inside it. Keep all extracted assets; the executable alone is insufficient.
 
-The US discs work the same way, with `SLUS_212.99` and `SLUS_211.53`, and `-DDW5XL_RELEASE=US` when configuring; see [tools/us/README.md](tools/us/README.md).
+| Version | XL executable | DW5 executable | Configure with |
+| --- | --- | --- | --- |
+| PAL | `SLES_538.60` | `SLES_533.39` | `-DDW5XL_RELEASE=PAL` (the default) |
+| US | `SLUS_212.99` | `SLUS_211.53` | `-DDW5XL_RELEASE=US` |
+
+`game/dw5xl/` holds one version at a time, and each version needs its own build folder; [tools/us/README.md](tools/us/README.md) has more about the US version.
 
 ### 2. Generate the native game code
 
@@ -30,7 +35,7 @@ cmake --build external/PS2Recomp/build --target ps2_recomp
 tools/regen.sh all
 ```
 
-This generates the main executable and OVL00–OVL02 translations locally. Ghidra is used for reverse engineering; the existing function maps support this generation step without creating a new Ghidra project.
+This generates the main executable and OVL00–OVL02 translations locally, for the disc it finds in `game/dw5xl/`: in `recomp/dw5xl/` for PAL, `recomp/dw5xl_us/` for US. Ghidra is used for reverse engineering; the existing function maps support this generation step without creating a new Ghidra project.
 
 ### 3. Prepare the Vulkan renderer
 
@@ -57,11 +62,14 @@ If that checkout already exists, reuse it after verifying the revision.
 ```sh
 CC=clang CXX=clang++ cmake -S app -B app/build -G Ninja \
   -DCMAKE_BUILD_TYPE=Release -DCMAKE_LINKER_TYPE=LLD \
+  -DDW5XL_RELEASE=PAL \
   -DPS2X_ENABLE_VULKAN_GS=ON \
   -DPS2X_PARALLEL_GS_SOURCE_DIR="$PWD/app/deps/parallel-gs" \
   -DPS2X_ENABLE_AGRESSIVE_LOGS=OFF
 cmake --build app/build --target dw5xl
 ```
+
+For the US disc, use `-DDW5XL_RELEASE=US`.
 
 The verbose per-function logging option is disabled here because it substantially slows gameplay. `dw5xl_setup` (built with the game) offers the release's wizard window for building from your own disc.
 
@@ -69,7 +77,7 @@ The verbose per-function logging option is disabled here because it substantiall
 
 ```sh
 cd game/dw5xl
-PS2X_GS_BACKEND=vulkan ../../app/build/dw5xl ./SLES_538.60
+PS2X_GS_BACKEND=vulkan ../../app/build/dw5xl ./SLES_538.60    # US: ./SLUS_212.99
 ```
 
 In this developer setup, saves are stored in `game/dw5xl/mc0/` and settings in `game/dw5xl/dw5xl.ini`. Keep them when updating your build.

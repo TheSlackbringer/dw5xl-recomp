@@ -3,8 +3,9 @@
 The AppImage contains the graphical setup launcher, native PS2 recompiler, app
 and runtime sources, Clang, CMake, Ninja, a Linux SDK and minimal FFmpeg. It
 contains no game files, translated code or game executable. On first start the
-player selects their own PAL XL ISO, optionally adds DW5, and builds offline.
-Player files go to `$XDG_DATA_HOME/dw5xl` (normally `~/.local/share/dw5xl`).
+player selects their own XL ISO, PAL or US, optionally adds DW5 of the same version,
+and builds offline. Player files go to `$XDG_DATA_HOME/dw5xl` (normally
+`~/.local/share/dw5xl`), the US version's to the `us` folder in it.
 Build inputs are synchronized into its `builder/` folder before a first build
 or an update. Identical files keep their timestamps, so a changing AppImage
 mount path does not discard the player's compiled objects. Normal later starts

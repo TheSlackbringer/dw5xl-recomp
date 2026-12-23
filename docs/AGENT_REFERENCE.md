@@ -58,6 +58,8 @@ anything here.
   - `ps2xIOP/` — IOP R3000 interpreter running the game's real IRX modules (KOEISND, LIBSD, CDVDSTM, MCMAN …),
     IOP kernel `src/emulator/core/iop_kernel.cpp`, SPU2 model `src/emulator/core/iop_spu2.cpp`.
   - `ps2xRecomp/` — the recompiler `ps2_recomp` (VU0 macro ops: `src/lib/vu_translator.cpp`).
+- PAL and US (issue 068): the paths below are PAL's. US has the same under `recomp/dw5xl_us/` (`dw5xl_us.toml`), its
+  executable is `SLUS_212.99`, and its build is configured with `-DDW5XL_RELEASE=US`. See `tools/us/README.md`.
 - `recomp/dw5xl/dw5xl.toml` — recompiler config (stubs, entry points, `[mmio]` map, jump tables, `[patches]`).
   `recomp/dw5xl/output/` and `recomp/dw5xl/overlays/ovl0N/output/` — generated C++ (gitignored; `tools/regen.sh`).
   `recomp/dw5xl/vu1/` — lifted VU1 C++ and `recomp/dw5xl/vu0/` — lifted VU0 microprograms (issue 025; both
@@ -73,7 +75,8 @@ anything here.
 
 ## How our code reaches the game
 Generated C++ registers every game function under its PS2 address; calls go through that table. Overrides in `app/src`
-register per disc serial (`PS2_REGISTER_GAME_OVERRIDE(..., "SLES_538.60", ...)`), verify the expected instruction,
+register for the build's disc (`PS2_REGISTER_GAME_OVERRIDE(..., DW5XL_SERIAL, ...)`; an address that differs is written
+`palUs(PAL, US)`, `app/src/dw5xl_release.h`), verify the expected instruction,
 then `runtime.replaceFunction(addr, fn)`; `runtime.lookupFunction(addr)` returns the original so a replacement can wrap
 it. No mid-function hooks. Never patch disc files or generated output by hand.
 
@@ -81,7 +84,8 @@ it. No mid-function hooks. Never patch disc files or generated output by hand.
 From `game/dw5xl`: `PS2X_GS_BACKEND=vulkan PS2X_HIDDEN=1 PS2X_GS_SCALE=1 PS2X_GS_SSAA=1 PULSE_SINK=dw5xl_codex_tests
 PS2X_HOST_INPUT="<tick>:<KEY>:<hold>,..." PS2X_DUMP_DIR=<dir> PS2X_DUMP_EVERY=<n> PS2X_EXIT_TICK=<n>
 ../../notes/issues/tests/slots.py alone -- timeout <s> ../../app/build/dw5xl ./SLES_538.60 > run.log 2>&1` (the slot:
-`alone`, or `beside` for a run that measures no time). Ticks are PAL vsyncs (50/s). Keys: ENTER (Start), X (Cross),
+`alone`, or `beside` for a run that measures no time). US build: `./SLUS_212.99`. Ticks are the disc's
+vsyncs (PAL 50/s, US 59.94/s). Keys: ENTER (Start), X (Cross),
 C (Circle), Z (Square), V (Triangle), UP DOWN LEFT RIGHT, Q/E (L1/R1); leave ~100 ticks between menu presses.
 Known routes (main menu, Opening, battle resume, heavy fight, defeat): `notes/issues/tests/dw5test.py`.
 Timeline: Koei logo 0–200, Start at 400 skips to the main menu (up by ~750).
@@ -173,7 +177,7 @@ a VRAM snapshot; ~2 MB/tick in battle). `app/build/dw5xl_gsrender <rec> <cpu|vul
 - IOP module bases at runtime: SIO2MAN 0x10000, MCMAN 0x11000, MCSERV 0x38400, SIO2D 0x3bc00, DBCMAN 0x3ea00,
   DS2O_D 0x43c00, LIBSD 0x46400, SDHD 0x4c100, CDVDSTM 0x4ef00, KOEISND 0x53b00 (Ghidra addresses are module-relative).
 - Overlay import (e.g. OVL_00.BIN): Raw Binary, `r5900:LE:32:default`, base 0x61A800, file offset 0 (MWo3 header
-  0x61A800–0x61A87F); no auto-analysis; then `ImportFunctionList.java` with
+  0x61A800–0x61A87F; US: base 0x619000); no auto-analysis; then `ImportFunctionList.java` with
   `recomp/dw5xl/overlays/ovl00/ghidra_functions.code.csv`.
 - Re-create the EE project: `analyzeHeadless ghidra dw5xl -import game/dw5xl/SLES_538.60 -overwrite -processor
   r5900:LE:32:default -scriptPath tools/ghidra_scripts -postScript ExportPS2Functions.java <abs>/recomp/dw5xl/ghidra.toml
