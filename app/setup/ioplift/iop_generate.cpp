@@ -84,7 +84,7 @@ namespace dw5xl::ioplift
             const uint64_t hash = ps2x::iop::iopNativeHash(image.data(), image.size());
             if (image.size() != input.fileSize || hash != input.fileHash)
             {
-                error = std::string(input.file) + " is not the PAL disc's module";
+                error = std::string(input.file) + " is not the module the PAL and US discs have";
                 return false;
             }
             uint32_t textAddress = 0, textSize = 0, lowestVaddr = 0;

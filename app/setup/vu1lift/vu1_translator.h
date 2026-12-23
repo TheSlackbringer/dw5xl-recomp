@@ -1,5 +1,6 @@
 #pragma once
-// VU1/VU0 translator (issues 011, 025): translates the VU microprograms in the player's own PAL executable into C++.
+// VU1/VU0 translator (issues 011, 025): translates the VU microprograms in the player's own PAL or US executable
+// into C++.
 // The only translator since issue 025 Step 6 (it was a port of the former Python tools/vu1_translator.py).
 #include <cstdint>
 #include <filesystem>

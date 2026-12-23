@@ -1,7 +1,7 @@
 #pragma once
-// Issue 009 v4.5: the IOP modules of the PAL disc (SLES_538.60) that dw5xl_ioplift translates. Names, sizes,
-// FNV-1a 64 hashes of the disc files and the IOP RAM address each one is loaded at (the game loads the same modules
-// in the same order on every boot). No game data.
+// Issue 009 v4.5: the IOP modules of the game disc that dw5xl_ioplift translates (the same files on PAL and US).
+// Names, sizes, FNV-1a 64 hashes of the disc files and the IOP RAM address each one is loaded at (the game loads the
+// same modules in the same order on every boot). No game data.
 
 #include <cstdint>
 

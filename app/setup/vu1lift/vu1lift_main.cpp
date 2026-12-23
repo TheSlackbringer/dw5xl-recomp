@@ -1,6 +1,6 @@
-// dw5xl_vu1lift [--vu0] <SLES_538.60> <output.cpp>: writes the lifted VU1 code (or with --vu0 the lifted VU0
-// microprograms, issue 025) from the player's own executable. DW5XL_VU1_STATIC ('all' default, 'none', or a comma
-// list) selects static-timing segments.
+// dw5xl_vu1lift [--vu0] <SLES_538.60|SLUS_212.99> <output.cpp>: writes the lifted VU1 code (or with --vu0 the lifted
+// VU0 microprograms, issue 025) from the player's own executable, PAL or US. DW5XL_VU1_STATIC ('all'
+// default, 'none', or a comma list) selects static-timing segments.
 //
 // dw5xl_vu1lift --find-range <census image .bin> <entry pc> <name> [disc file ...]: locates a VU1 program's reachable
 // code in the player's own disc files (default game/dw5xl/SLES_538.60) and prints the entries to add to
@@ -149,7 +149,8 @@ int main(int argc, char **argv)
     }
     if (argc != 3)
     {
-        std::fprintf(stderr, "usage: %s [--vu0] <SLES_538.60> <output.cpp>\n       --sharded <SLES_538.60> <output-directory>\n"
+        std::fprintf(stderr, "usage: %s [--vu0] <SLES_538.60|SLUS_212.99> <output.cpp>\n"
+                             "       --sharded <SLES_538.60|SLUS_212.99> <output-directory>\n"
                              "       %s --find-range <census image .bin> <entry pc> <name> [disc file ...]\n",
                      argv[0], argv[0]);
         return 2;
