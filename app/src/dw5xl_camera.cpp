@@ -104,7 +104,16 @@ View showTilted(uint8_t *ram, const R5900Context *ctx, PS2Runtime *runtime, uint
     call.point(0, centreX, head, centreZ);
     call.point(1, view.x, view.y, view.z);
     call.run(kRay, cam, call.room, call.room + 0x10u, call.room + 0x20u, call.room + 0x30u);
-    if (getRegU32(&call.ctx, 2) != 0) {                                // something is in between: just in front of it
+    const uint32_t surfaces = getRegU32(&call.ctx, 2);
+    if (g_trace) {                                                     // DW5XL-DEBUG: the ground (0: none below the point that asks)
+        const View wanted = dw5xl::camera::tilted(game, centreX, centreZ, tilt);
+        GameCall ask(ram, &call.ctx, runtime);
+        const auto ground = [&](float x, float y, float z) { ask.point(0, x, y, z); ask.run(kGround, ask.room); return ask.ctx.f[0]; };
+        const float there = ground(wanted.x, wanted.y, wanted.z), fromGame = ground(wanted.x, game.y, wanted.z), him = ground(centreX, head, centreZ);
+        std::fprintf(stderr, "[camera] tilted cam=%u wanted=%.2f ground=%.2f fromGame=%.2f him=%.2f head=%.2f surfaces=%u\n", cam, wanted.y, there,
+                     fromGame, him, head, surfaces);
+    }
+    if (surfaces != 0) {                                               // something is in between: just in front of it
         constexpr float part = 0.9f;
         view.x = centreX + (readFloat(call.at(2)) - centreX) * part;
         view.y = head + (readFloat(call.at(2) + 4) - head) * part;
