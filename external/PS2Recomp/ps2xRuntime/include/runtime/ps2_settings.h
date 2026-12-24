@@ -13,6 +13,7 @@ namespace ps2x::settings
     void saveNumber(const std::string &key, uint32_t value);
     // Anti-aliasing samples per output pixel (1 = off, 2, 4, 8, 16): applied, remembered for F3 and saved.
     void setAntiAliasing(GS &gs, uint32_t samples);
+    uint32_t antiAliasing();   // the player's choice, which 4x output cannot show (issue 069: anti_aliasing.h)
     // Internal resolution 1x/2x/4x: applied and saved (as F4 does).
     void setResolutionScale(GS &gs, uint32_t scale);
 }

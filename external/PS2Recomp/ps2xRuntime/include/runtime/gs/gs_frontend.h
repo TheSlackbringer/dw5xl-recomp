@@ -175,6 +175,7 @@ public:
     uint32_t getResolutionScale() const;
     void setAASamples(uint32_t samples);
     uint32_t getAASamples() const;
+    uint32_t getMaxSamples() const;
     void SetResolutionScale(uint32_t scale) { setResolutionScale(scale); }
     uint32_t GetResolutionScale() const { return getResolutionScale(); }
 

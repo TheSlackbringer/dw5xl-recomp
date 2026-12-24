@@ -78,7 +78,7 @@ Gamepads work too. Holding the gamepad's **Back** (Select) button for ¾ of a se
 | --- | --- |
 | **GRAPHICS** | |
 | RENDER SCALE | 1×, 2×, 4×: how much detail the game draws |
-| ANTI-ALIASING | Off, 2×, 4×, 8×, 16× |
+| ANTI-ALIASING | Off, 2×, 4× (not at 4X render scale, which already uses all samples) |
 | SHARPEN | On / Off (above 1×): crisper edges, with some grain |
 | FIELD OF VIEW | 80–130 %. How far you see in battle. |
 | DEFAULT | Restores this page's settings |
@@ -97,7 +97,7 @@ Cross opens a page, Back returns from it. Up/Down picks a setting, Left/Right ch
 | --- | --- |
 | **F1** | Runtime debugger (developer builds only). |
 | **F2** | Show or hide the frame rate (same as SHOW FPS). |
-| **F3** | Cycle anti-aliasing (1× → 2× → 4× → 8× → 16×). |
+| **F3** | Cycle anti-aliasing (off → 2× → 4×). Not at 4× resolution, which already uses all samples. |
 | **F4** | Cycle the resolution (1× → 2× → 4×). |
 | **F5** | Save state: saves the game as it is right now to the quick slot. Not possible while a movie plays or the memory card is in use. |
 | **F8** | Show the build ID and game tick (for bug reports). |

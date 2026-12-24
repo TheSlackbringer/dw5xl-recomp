@@ -66,6 +66,7 @@ public:
     // Anti-aliasing samples per output pixel, independent of the output scale.
     virtual void SetAASamples(uint32_t samples) { (void)samples; }
     virtual uint32_t GetAASamples() const { return 1; }
+    virtual uint32_t GetMaxSamples() const { return 16; }   // the GPU's limit for scale and anti-aliasing together
     void setResolutionScale(uint32_t scale) { SetResolutionScale(scale); }
     uint32_t getResolutionScale() const { return GetResolutionScale(); }
 };

@@ -34,6 +34,7 @@ public:
     uint32_t GetResolutionScale() const override;
     void SetAASamples(uint32_t samples) override;
     uint32_t GetAASamples() const override;
+    uint32_t GetMaxSamples() const override;
 private:
     struct Impl;
     std::unique_ptr<Impl> m_impl;

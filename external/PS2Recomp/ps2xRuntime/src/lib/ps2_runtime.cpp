@@ -10,6 +10,7 @@
 #include "gs/gs_trace.h"
 #include "runtime/ee_scheduler.h"
 #include "runtime/ps2_device_queue.h"
+#include "runtime/anti_aliasing.h"
 #include "runtime/ps2_settings.h"
 #include "runtime/ps2_stdio_pump.h"
 #include "runtime/ps2_profile_markers.h"
@@ -1020,6 +1021,8 @@ static void applySavedOutputSettings(GS &gs)
             gs.setAASamples(iniSamples);
         }
     }
+    else if (const uint32_t samples = std::strtoul(aaEnv, nullptr, 10); samples == 1u || samples == 2u || samples == 4u || samples == 8u || samples == 16u)
+        s_aaChoice = samples;   // the renderer took it when it was made; the menu shows it, the file stays as it is
     // Always state the effective output so test logs show which scale a run used.
     std::fprintf(stderr, "[output] scale=%ux aa=%ux (source: scale %s, aa %s)\n", gs.getResolutionScale(), gs.getAASamples(),
                  (scaleEnv && *scaleEnv) ? "PS2X_GS_SCALE" : "dw5xl.ini", (aaEnv && *aaEnv) ? "PS2X_GS_SSAA" : "dw5xl.ini");
@@ -1064,6 +1067,7 @@ namespace ps2x::settings
     bool loadText(const char *key, std::string &value) { return loadIniString(key, value); }
     void saveText(const std::string &key, const std::string &value) { saveIniText(key, value); }
     void saveNumber(const std::string &key, uint32_t value) { saveIniValue(key, value); }
+    uint32_t antiAliasing() { return s_aaChoice; }
     void setAntiAliasing(GS &gs, uint32_t samples)
     {
         s_aaChoice = samples;
@@ -4014,7 +4018,7 @@ void PS2Runtime::run()
         {
             s_showBuildOverlay = !s_showBuildOverlay;
         }
-        // F4 cycles native/2x/4x output; F3 cycles the anti-aliasing choice (1-16 samples
+        // F4 cycles native/2x/4x output; F3 cycles the anti-aliasing choice (1-4 samples
         // per output pixel). The two are independent: 2x/4x use 4/16 samples to build the
         // larger image and AA multiplies that, up to the 16-sample limit (4x: no extra AA).
         if (IsKeyPressed(ps2x::hotkeys::key(ps2x::hotkeys::Action::OutputScale)))
@@ -4027,9 +4031,8 @@ void PS2Runtime::run()
         }
         if (IsKeyPressed(ps2x::hotkeys::key(ps2x::hotkeys::Action::AntiAliasing)))
         {
-            s_aaChoice = s_aaChoice >= 16u ? 1u : s_aaChoice * 2u;
-            m_gs.setAASamples(s_aaChoice);
-            saveIniValue("aa_samples", s_aaChoice);
+            const uint32_t next = ps2x::aa::next(s_aaChoice, m_gs.getResolutionScale(), m_gs.getMaxSamples());
+            if (next != s_aaChoice) ps2x::settings::setAntiAliasing(m_gs, next);
         }
         // Issue 027 v3: F5 saves the game to the quick slot; F9 loads it, keeping the running game in before-load.state
         // first; Shift+F9 goes back to that. The scheduler carries them out at its next quiet point, in the states

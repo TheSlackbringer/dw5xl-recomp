@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
+#include "runtime/anti_aliasing.h"
 #include "runtime/gs/gs_vulkan_backend.h"
 #include "gs_vulkan_scanout.h"
 #include "runtime/gs/gs_cpu_backend.h"
@@ -76,7 +77,7 @@ struct GSVulkanBackend::Impl
     }
     // 2x output reads a 2x2 sample grid, 4x output a 4x4 grid. 1x reads the 2x2 grid too: interlaced frame-mode
     // fields come out at native width and full height (issue 009 v4, paraLLEl-GS patch 0004).
-    static uint32_t minSamplesFor(uint32_t scale) { return scale == 4u ? 16u : 4u; }
+    static uint32_t minSamplesFor(uint32_t scale) { return ps2x::aa::samplesForScale(scale); }
     uint32_t supportedScale(uint32_t scale) const
     {
         if (scale == 4u && maxAASamples() >= 16u) return 4u;
@@ -515,6 +516,8 @@ void GSVulkanBackend::SetAASamples(uint32_t samples)
     p.requestedSamples = samples;
     p.applyOutput(p.currentScale.load(std::memory_order_relaxed));
 }
+
+uint32_t GSVulkanBackend::GetMaxSamples() const { return m_impl->maxAASamples(); }
 
 uint32_t GSVulkanBackend::GetAASamples() const
 {

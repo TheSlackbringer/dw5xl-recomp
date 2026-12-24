@@ -5,7 +5,7 @@
 #include <cstdint>
 
 namespace dw5xl::pcsettings {
-// PC SETTINGS is a menu of two pages. Rows: VSYNC (ON, OFF), RENDER SCALE (1x, 2x, 4x), ANTI-ALIASING (OFF, 2x, 4x, 8x, 16x),
+// PC SETTINGS is a menu of two pages. Rows: VSYNC (ON, OFF), RENDER SCALE (1x, 2x, 4x), ANTI-ALIASING (OFF, 2x, 4x),
 // DISPLAY (WINDOW, FULLSCREEN), SHOW FPS (ON, OFF), ASPECT RATIO (4:3, 16:9, 21:9), FIELD OF VIEW (80 %..130 % in 5 % steps),
 // SHARPEN (ON, OFF), DEFAULT (its page only). Values are indices into those lists.
 enum Row { RowVsync, RowScale, RowAntiAliasing, RowDisplay, RowShowFps, RowAspect, RowFov, RowSharpen, RowDefault };
@@ -25,6 +25,7 @@ struct Snapshot {
     int page = PageMenu;
     int row = 0;                                       // on the page: a choice in the menu, an index into kPages otherwise
     Values values;
+    uint32_t gpuSamples = 16;                          // the GPU's limit for scale and anti-aliasing together (issue 069)
     uint64_t version = 0;
 };
 enum class Input { Up, Down, Left, Right, Default, Enter, Leave };
@@ -32,7 +33,7 @@ void setOpen(bool open);                // game thread: the Options menu's scree
 bool isOpen();                          // the Options menu's screen is open (the game hooks act only then)
 bool input(Input in);                   // true when the row or a value changed (the game's menus sound only then)
 Snapshot snapshot();
-void setValues(const Values &values);   // window thread: the current settings when the screen opens
+void setValues(const Values &values, uint32_t gpuSamples);   // window thread: the current settings when the screen opens
 void clearChanged();                    // window thread: after applying and saving
 // Window thread, every frame (the overlay's check): the doors and the in-play input; true while the screen is shown.
 // allowOpen is false while another host window (the disc prompt) is up.

@@ -2203,3 +2203,9 @@ uint32_t GS::getAASamples() const
     std::lock_guard<std::mutex> lock(m_backendLifetimeMutex);
     return m_backend ? m_backend->GetAASamples() : 1u;
 }
+
+uint32_t GS::getMaxSamples() const
+{
+    std::lock_guard<std::mutex> lock(m_backendLifetimeMutex);
+    return m_backend ? m_backend->GetMaxSamples() : 16u;
+}

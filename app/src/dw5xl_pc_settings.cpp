@@ -19,6 +19,7 @@
 #include "dw5xl_main_menu.h"
 #include "imgui.h"
 #include "raylib.h"
+#include "runtime/anti_aliasing.h"
 #include "runtime/ee_scheduler.h"
 #include "runtime/host_input.h"
 #include "runtime/ps2_settings.h"
@@ -592,7 +593,14 @@ namespace {
 std::mutex g_mutex;
 Snapshot g_state;                                  // guarded by g_mutex
 std::atomic<bool> g_open{false};                   // the Options menu's screen is open
-constexpr int kValueCount[kRows] = {2, 3, 5, 2, 2, 3, kFovValues, 2, 0};
+constexpr int kValueCount[kRows] = {2, 3, 3, 2, 2, 3, kFovValues, 2, 0};
+constexpr uint32_t kScales[3] = {1, 2, 4}, kSamples[3] = {1, 2, 4};
+// Issue 069: how many anti-aliasing values work at the chosen scale (1: only OFF, the row is greyed out).
+int aaCount(const Snapshot &s)
+{
+    const uint32_t top = ps2x::aa::highest(kScales[s.values.resolution], s.gpuSamples);
+    return top >= 4u ? 3 : top >= 2u ? 2 : 1;
+}
 }
 // DW5XL-DEBUG issue 023 3S: PS2X_PCSETTINGS_TRACE=1 logs opening, closing and every navigation input.
 bool trace() { static const bool on = [] { const char *v = std::getenv("PS2X_PCSETTINGS_TRACE"); return v && *v == '1'; }(); return on; }
@@ -624,7 +632,9 @@ bool input(Input in)
     int *value[kRows] = {&s.values.vsync, &s.values.resolution, &s.values.antiAliasing, &s.values.display, &s.values.showFps, &s.values.aspect, &s.values.fov, &s.values.sharpen, nullptr};
     const int rows = s.page == PageMenu ? kMenuChoices : kPageRows;
     int *current = s.page == PageMenu ? nullptr : value[kPages[s.page - 1][s.row]];
-    const int count = s.page == PageMenu ? 0 : kValueCount[kPages[s.page - 1][s.row]];
+    const bool aaRow = s.page != PageMenu && kPages[s.page - 1][s.row] == RowAntiAliasing;
+    const int count = s.page == PageMenu ? 0 : aaRow ? aaCount(s) : kValueCount[kPages[s.page - 1][s.row]];
+    if (aaRow && count == 1) current = nullptr;          // nothing to choose here: the choice waits for a lower scale
     switch (in) {
     case Input::Up: s.row = (s.row + rows - 1) % rows; break;
     case Input::Down: s.row = (s.row + 1) % rows; break;
@@ -649,7 +659,7 @@ bool input(Input in)
     return s.row != before.row || s.page != before.page || s.changed != before.changed || std::memcmp(&s.values, &before.values, sizeof(Values)) != 0;
 }
 Snapshot snapshot() { std::lock_guard<std::mutex> lock(g_mutex); return g_state; }
-void setValues(const Values &v) { std::lock_guard<std::mutex> lock(g_mutex); g_state.values = v; g_state.needsInit = false; ++g_state.version; }
+void setValues(const Values &v, uint32_t gpuSamples) { std::lock_guard<std::mutex> lock(g_mutex); g_state.values = v; g_state.gpuSamples = gpuSamples; g_state.needsInit = false; ++g_state.version; }
 void clearChanged() { std::lock_guard<std::mutex> lock(g_mutex); g_state.changed = false; }
 // Issue 027 v4: PC SETTINGS opened from the in-play MENU starts at its first row, with the current settings.
 void restartRows() { std::lock_guard<std::mutex> lock(g_mutex); g_state.page = PageMenu; g_state.row = 0; g_state.needsInit = true; ++g_state.version; }
@@ -1073,7 +1083,8 @@ const char *kHelp[kRows] = {"Waits for each display refresh: no tearing.", "How 
                             "Smooths the edges of the picture.", "Plays in a window or fullscreen.",
                             "Shows the frame rate in the top left corner (also F2).",
                             "The shape of the whole game. Choose your screen's shape; in battle you see more.", "How far you see in battle.", "Crisper edges, above 1X. Adds some grain.", "Restores this page's settings."};
-constexpr uint32_t kScales[3] = {1, 2, 4}, kSamples[5] = {1, 2, 4, 8, 16};
+const char *kAaFull = "Not available at 4X: render scale already uses all samples.";
+const char *kAaNone = "Not available on this graphics card.";
 
 struct Tex { Texture2D t{}; int w = 0, h = 0; };      // w, h: the picture's size in its source texels
 struct Assets {
@@ -1081,7 +1092,7 @@ struct Assets {
     Tex label[8], pageLabel[2], pageHelp[2], labelDefault, onOff[2][2];          // onOff[ON/OFF][white/yellow]
     Tex aspect[dw5xl::widescreen::kAspects][2], fov[dw5xl::pcsettings::kFovValues];   // aspect: white / yellow
     Tex word[2][2];                                   // WINDOW / FULLSCREEN, white / yellow
-    Tex number[2][5][2];                              // [resolution / anti-aliasing][value][white / yellow]
+    Tex number[2][3][2];                              // [resolution / anti-aliasing][value][white / yellow]
     Tex glow, help[kRows];
     uint8_t line[4] = {};                             // separator colour (already tinted as the game draws it)
     Tex title, icon[3], barText[3];                   // in play: the screen title and the bar (Select, Change, Back)
@@ -1240,9 +1251,9 @@ void buildAssets()
     if (bootPics.empty() || bootPics[0].w != 512 || bootPics[0].h != 512) return;
     A.digits = decodeTim2(boot.data(), boot.size(), bootPics[0], 0);
     auto numberText = [&](const std::string &text) { return numberImage(A.digits, text); };
-    const char *res[3] = {"1X", "2X", "4X"}, *aa[5] = {"OFF", "2X", "4X", "8X", "16X"};
+    const char *res[3] = {"1X", "2X", "4X"}, *aa[3] = {"OFF", "2X", "4X"};
     for (int v = 0; v < 3; ++v) { const MImage n = numberText(res[v]); A.number[0][v][0] = upload(n); A.number[0][v][1] = upload(tinted(n, k)); }
-    for (int v = 1; v < 5; ++v) { const MImage n = numberText(aa[v]); A.number[1][v][0] = upload(n); A.number[1][v][1] = upload(tinted(n, k)); }
+    for (int v = 1; v < 3; ++v) { const MImage n = numberText(aa[v]); A.number[1][v][0] = upload(n); A.number[1][v][1] = upload(tinted(n, k)); }
     const char *aspects[dw5xl::widescreen::kAspects] = {"4:3", "16:9", "21:9"};
     for (int v = 0; v < dw5xl::widescreen::kAspects; ++v) { const MImage n = numberText(aspects[v]); A.aspect[v][0] = upload(n); A.aspect[v][1] = upload(tinted(n, k)); }
     for (int v = 0; v < dw5xl::pcsettings::kFovValues; ++v) A.fov[v] = upload(tinted(numberText(std::to_string(80 + v * 5) + "%"), k));
@@ -1471,7 +1482,9 @@ void applyChanges(const dw5xl::pcsettings::Snapshot &s)
     using namespace dw5xl::pcsettings;
     GS &gs = g_runtime->gs();
     if (gs.getResolutionScale() != kScales[s.values.resolution]) ps2x::settings::setResolutionScale(gs, kScales[s.values.resolution]);
-    if (gs.getAASamples() != kSamples[s.values.antiAliasing]) ps2x::settings::setAntiAliasing(gs, kSamples[s.values.antiAliasing]);
+    // Issue 069: against the player's choice, not what the renderer makes of it (4x output has no samples left).
+    const uint32_t choice = ps2x::settings::antiAliasing(), chosen = ps2x::aa::choiceFromMenu(kSamples[s.values.antiAliasing], choice, s.gpuSamples);
+    if (chosen != choice) ps2x::settings::setAntiAliasing(gs, chosen);
     const bool vsync = s.values.vsync == 0;
     if (vsync != IsWindowState(FLAG_VSYNC_HINT)) { if (vsync) SetWindowState(FLAG_VSYNC_HINT); else ClearWindowState(FLAG_VSYNC_HINT); }
     ps2x::settings::saveText("vsync", vsync ? "on" : "off");
@@ -1517,16 +1530,17 @@ void drawOverlay()
     if (s.mode == Mode::Closed || !g_runtime) return;
     if (s.needsInit) {
         Values v;
-        const uint32_t scale = g_runtime->gs().getResolutionScale(), samples = g_runtime->gs().getAASamples();
+        const uint32_t scale = g_runtime->gs().getResolutionScale(), gpuSamples = g_runtime->gs().getMaxSamples();
+        const uint32_t samples = ps2x::aa::menuValue(ps2x::settings::antiAliasing(), gpuSamples);
         v.vsync = IsWindowState(FLAG_VSYNC_HINT) ? 0 : 1;
         v.resolution = scale >= 4 ? 2 : scale >= 2 ? 1 : 0;
-        v.antiAliasing = samples >= 16 ? 4 : samples >= 8 ? 3 : samples >= 4 ? 2 : samples >= 2 ? 1 : 0;
+        v.antiAliasing = samples >= 4 ? 2 : samples >= 2 ? 1 : 0;
         v.display = IsWindowState(FLAG_BORDERLESS_WINDOWED_MODE) ? 1 : 0;
         v.showFps = g_runtime->showFps() ? 0 : 1;
         v.aspect = dw5xl::widescreen::aspect();
         v.fov = (dw5xl::widescreen::fov() - 80) / 5;
         v.sharpen = g_runtime->presentSharpen() ? 0 : 1;
-        setValues(v);
+        setValues(v, gpuSamples);
         s = snapshot();
     }
     if (s.changed) applyChanges(s);
@@ -1597,7 +1611,8 @@ void drawOverlay()
     for (int i = 0; i < kPageRows; ++i) {
         const Row r = rows[i];
         const float y = 100.0f + 34.0f * screenRow(i);
-        const ImU32 labelTint = i == s.row ? IM_COL32_WHITE : IM_COL32(160, 160, 160, 255);
+        const bool noAa = r == RowAntiAliasing && aaCount(s) == 1;    // issue 069: greyed out, on OFF
+        const ImU32 labelTint = noAa ? IM_COL32(96, 96, 96, 255) : i == s.row ? IM_COL32_WHITE : IM_COL32(160, 160, 160, 255);
         if (r == RowDefault) { image(dl, m, A.labelDefault, 24, y, float(A.labelDefault.w), 28, labelTint); separator(dl, m, y + 27, 136, 184); continue; }
         image(dl, m, A.label[r], 24 - 4, y, float(A.label[r].w), 28, labelTint);
         separator(dl, m, y + 27, 448, 496);
@@ -1607,12 +1622,12 @@ void drawOverlay()
             image(dl, m, t, x, y + 4, 12.0f * float(t.w) / 16.0f, 20);
             continue;
         }
-        const int count = r == RowScale || r == RowAspect ? 3 : r == RowAntiAliasing ? 5 : 2;
+        const int count = r == RowScale || r == RowAspect ? 3 : r == RowAntiAliasing ? aaCount(s) : 2;
         for (int v = 0; v < count; ++v) {
-            const int cur = v == values[r] ? 1 : 0;
+            const int cur = v == values[r] && !noAa ? 1 : 0;
             if (r == RowVsync || r == RowShowFps || r == RowSharpen || (r == RowAntiAliasing && v == 0)) {   // ON / OFF pictures (OFF also for anti-aliasing)
                 const Tex &t = A.onOff[r == RowAntiAliasing ? 1 : v][cur];
-                image(dl, m, t, x, y, float(t.w), 28); x += float(t.w) + 12;
+                image(dl, m, t, x, y, float(t.w), 28, noAa ? labelTint : IM_COL32_WHITE); x += float(t.w) + 12;
             } else if (r == RowDisplay) {
                 const Tex &t = A.word[v][cur];
                 image(dl, m, t, x - 4, y, float(t.w), 28); x += float(t.w) - 8 + 12;   // built words carry a 4-texel margin
@@ -1627,7 +1642,8 @@ void drawOverlay()
             }
         }
     }
-    help(A.help[rows[s.row]]);
+    if (rows[s.row] == RowAntiAliasing && aaCount(s) == 1) helpLines(dl, m, kScales[s.values.resolution] == 4u && s.gpuSamples >= 16u ? kAaFull : kAaNone);
+    else help(A.help[rows[s.row]]);
 }
 }
 
