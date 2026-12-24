@@ -89,7 +89,8 @@ Gamepads work too. Holding the gamepad's **Back** (Select) button for ¾ of a se
 | SHOW FPS | On / Off |
 | DEFAULT | Restores this page's settings |
 | **CONTROLS** | |
-| RIGHT-STICK CAMERA | On / Off: in battle, the right stick turns the camera around your character |
+| RIGHT-STICK CAMERA | On / Off: in battle, the right stick turns the camera around your character and tilts it up and down |
+| AUTO-CENTER CAMERA | Off / On. Off: the camera stays where you turned it; L1 brings it back behind you. On: it swings back as you run |
 | DEFAULT | Restores this page's settings |
 
 Cross opens a page, Back returns from it. Up/Down picks a setting, Left/Right changes it, and Cross on DEFAULT resets that page. Changes apply right away and are remembered.

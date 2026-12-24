@@ -7,17 +7,17 @@
 namespace dw5xl::pcsettings {
 // PC SETTINGS is a menu of three pages. Rows: VSYNC (ON, OFF), RENDER SCALE (1x, 2x, 4x), ANTI-ALIASING (OFF, 2x, 4x),
 // DISPLAY (WINDOW, FULLSCREEN), SHOW FPS (ON, OFF), ASPECT RATIO (4:3, 16:9, 21:9), FIELD OF VIEW (80 %..130 % in 5 % steps),
-// SHARPEN (ON, OFF), RIGHT-STICK CAMERA (ON, OFF), DEFAULT (its page only). Values are indices into those lists.
-enum Row { RowVsync, RowScale, RowAntiAliasing, RowDisplay, RowShowFps, RowAspect, RowFov, RowSharpen, RowCamera, RowDefault };
+// SHARPEN (ON, OFF), RIGHT-STICK CAMERA (ON, OFF), AUTO-CENTER CAMERA (ON, OFF), DEFAULT (its page only). Values are indices into those lists.
+enum Row { RowVsync, RowScale, RowAntiAliasing, RowDisplay, RowShowFps, RowAspect, RowFov, RowSharpen, RowCamera, RowAutoCenter, RowDefault };
 constexpr int kRows = RowDefault + 1, kFovValues = 11, kFovDefault = 4;
 enum Page { PageMenu, PageGraphics, PageDisplay, PageControls };
 constexpr int kPageRows = 5, kMenuChoices = 3;
-constexpr int kRowsOnPage[kMenuChoices] = {5, 5, 2};
+constexpr int kRowsOnPage[kMenuChoices] = {5, 5, 3};
 constexpr Row kPages[kMenuChoices][kPageRows] = {{RowScale, RowAntiAliasing, RowSharpen, RowFov, RowDefault},
                                       {RowDisplay, RowAspect, RowVsync, RowShowFps, RowDefault},
-                                      {RowCamera, RowDefault, RowDefault, RowDefault, RowDefault}};
+                                      {RowCamera, RowAutoCenter, RowDefault, RowDefault, RowDefault}};
 // defaults (vsync off for now)
-struct Values { int vsync = 1, resolution = 0, antiAliasing = 0, display = 0, showFps = 1, aspect = 0, fov = kFovDefault, sharpen = 1, camera = 0; };
+struct Values { int vsync = 1, resolution = 0, antiAliasing = 0, display = 0, showFps = 1, aspect = 0, fov = kFovDefault, sharpen = 1, camera = 0, autoCenter = 1; };
 // Options: opened from the game's Options menu (the game runs the screen). InPlay: opened with Esc or Back held
 // during play; the game is paused and its input blocked, the window thread runs the screen.
 enum class Mode { Closed, Options, InPlay };

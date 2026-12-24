@@ -45,6 +45,34 @@ int main()
     turnAround(x, z, 0.0f, 0.0f, turnFor(push(255), 5, 50.0));
     require(x < 0.0f, "stick right looks to the right: the camera goes to the left side");
 
+    // He runs sideways, then towards the camera: it comes along in the same direction, at the distance the game leaves.
+    x = 0.0f, z = -700.0f;
+    float angle = 0.0f, far = 0.0f;
+    for (int f = 0; f < 60; ++f) {
+        const float fromX = 16.0f * float(f), toX = 16.0f * float(f + 1);
+        keepDirection(x, z, fromX, 0.0f, toX, 0.0f);
+        angle = std::max(angle, std::fabs(std::atan2(toX - x, -z)) * 57.29578f);
+        far = std::hypot(x - toX, z);
+    }
+    require(angle < 0.1f && far > 699.0f && far < 720.0f, "running sideways: the camera keeps its direction");
+    x = 0.0f, z = -700.0f;
+    keepDirection(x, z, 0.0f, 0.0f, 0.0f, -16.0f);
+    require(near(x, 0.0f, 0.01f) && near(z, -700.0f, 0.1f), "running towards the camera: he comes closer");
+    keepDirection(x, z, 0.0f, 0.0f, x, z);
+    require(near(z, -700.0f, 0.1f), "a camera on the character is left alone");
+
+    // The tilt: the point the view looks at stays in the middle at the same distance, and the limits hold.
+    const View game{0.0f, -140.0f, -700.0f, -0.192f};
+    const float aimY = game.y + 700.0f * std::tan(0.192f), size = std::hypot(700.0f, aimY - game.y);
+    for (const float tilt : {-0.3f, -0.1f, 0.2f, 0.6f}) {
+        const View view = tilted(game, 0.0f, 0.0f, tilt);
+        require(near(std::hypot(view.z, aimY - view.y), size, 0.5f), "tilted: the same distance");
+        require(near(std::atan2(aimY - view.y, -view.z), -view.pitch, 0.001f), "tilted: still looks at the same point");
+        require((tilt > 0.0f) == (view.y < game.y), "tilt up: the camera goes up (y grows downwards)");
+    }
+    require(near(allowedTilt(9.0f, -0.192f) + 0.192f, kHighest, 0.001f) && near(allowedTilt(-9.0f, -0.192f) + 0.192f, kLowest, 0.001f), "the limits up and down");
+    require(near(allowedTilt(0.1f, -0.192f), 0.1f, 0.001f), "within the limits the tilt is free");
+
     uint8_t records[2 * kPlayerRecordSize] = {};
     require(padOf(records, 0) == -1, "no player: no pad");
     records[5] = 1;                                           // one player: camera 0, pad 0
@@ -69,6 +97,9 @@ int main()
     require(!savedRightStick(), "off is remembered");
     saveRightStick(true);
     require(savedRightStick(), "on is remembered");
+    require(!savedAutoCenter(), "auto-center is off by default");
+    saveAutoCenter(true);
+    require(savedAutoCenter() && savedRightStick(), "auto-center is remembered, beside the other setting");
     std::filesystem::remove_all(folder);
 
     if (!failures) std::puts("right-stick camera: PASS");
