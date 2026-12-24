@@ -342,6 +342,8 @@ namespace ps2_host_input
         {
             padBack = scriptedDown("PADBACK", vsyncTick);
             bind(scriptedDown("PADSTART", vsyncTick), PAD_START);
+            if (scriptedDown("RSTICKLEFT", vsyncTick)) sticks[0] = 0;      // issue 040: the right stick in a script
+            if (scriptedDown("RSTICKRIGHT", vsyncTick)) sticks[0] = 255;
         }
         if (gamepad >= 0 || gScripted)
         {

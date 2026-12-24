@@ -16,6 +16,7 @@
 #include "ipu_idec.h"
 #include "dw5xl_pc_settings.h"
 #include "dw5xl_widescreen.h"
+#include "dw5xl_camera.h"
 #include "dw5xl_main_menu.h"
 #include "imgui.h"
 #include "raylib.h"
@@ -593,7 +594,7 @@ namespace {
 std::mutex g_mutex;
 Snapshot g_state;                                  // guarded by g_mutex
 std::atomic<bool> g_open{false};                   // the Options menu's screen is open
-constexpr int kValueCount[kRows] = {2, 3, 3, 2, 2, 3, kFovValues, 2, 0};
+constexpr int kValueCount[kRows] = {2, 3, 3, 2, 2, 3, kFovValues, 2, 2, 0};
 constexpr uint32_t kScales[3] = {1, 2, 4}, kSamples[3] = {1, 2, 4};
 // Issue 069: how many anti-aliasing values work at the chosen scale (1: only OFF, the row is greyed out).
 int aaCount(const Snapshot &s)
@@ -629,8 +630,8 @@ bool input(Input in)
     std::lock_guard<std::mutex> lock(g_mutex);
     Snapshot &s = g_state;
     const Snapshot before = s;
-    int *value[kRows] = {&s.values.vsync, &s.values.resolution, &s.values.antiAliasing, &s.values.display, &s.values.showFps, &s.values.aspect, &s.values.fov, &s.values.sharpen, nullptr};
-    const int rows = s.page == PageMenu ? kMenuChoices : kPageRows;
+    int *value[kRows] = {&s.values.vsync, &s.values.resolution, &s.values.antiAliasing, &s.values.display, &s.values.showFps, &s.values.aspect, &s.values.fov, &s.values.sharpen, &s.values.camera, nullptr};
+    const int rows = s.page == PageMenu ? kMenuChoices : kRowsOnPage[s.page - 1];
     int *current = s.page == PageMenu ? nullptr : value[kPages[s.page - 1][s.row]];
     const bool aaRow = s.page != PageMenu && kPages[s.page - 1][s.row] == RowAntiAliasing;
     const int count = s.page == PageMenu ? 0 : aaRow ? aaCount(s) : kValueCount[kPages[s.page - 1][s.row]];
@@ -645,7 +646,7 @@ bool input(Input in)
             const Values defaults;
             for (const Row row : kPages[s.page - 1])
                 if (value[row]) *value[row] = row == RowVsync ? defaults.vsync : row == RowScale ? defaults.resolution : row == RowAntiAliasing ? defaults.antiAliasing
-                    : row == RowDisplay ? defaults.display : row == RowShowFps ? defaults.showFps : row == RowAspect ? defaults.aspect : row == RowFov ? defaults.fov : defaults.sharpen;
+                    : row == RowDisplay ? defaults.display : row == RowShowFps ? defaults.showFps : row == RowAspect ? defaults.aspect : row == RowFov ? defaults.fov : row == RowSharpen ? defaults.sharpen : defaults.camera;
             s.changed = true;
         }
         break;
@@ -1076,20 +1077,21 @@ const std::array<std::pair<int, const char *>, 30> kWords{{{0, "SETTINGS"}, {1, 
     {12, "VIBRATION"}, {13, "BOW CONTROL"}, {14, "SETUP"}, {15, "SYSTEM"}, {16, "BGM VOLUME"}, {17, "SE VOLUME"},
     {18, "SOUND TEST"}, {19, "SAVE"}, {20, "LOAD"}, {22, "ENDING - WEI"}, {23, "ENDING - WU"}, {24, "ENDING - SHU"},
     {25, "ENDING - OTHER"}, {26, "OTHER"}, {27, "OPENING EDIT"}, {28, "VARIATIONS"}, {29, "REPEAT"}, {30, "PLAY"}, {31, "MAP EVENT"}}};
-const char *kLabels[8] = {"VSYNC", "RENDER SCALE", "ANTI-ALIASING", "DISPLAY", "SHOW FPS", "ASPECT RATIO", "FIELD OF VIEW", "SHARPEN"};
-const char *kPageLabels[2] = {"GRAPHICS", "DISPLAY"};
-const char *kPageHelp[2] = {"How the picture is drawn.", "How the picture is shown on your screen."};
+const char *kLabels[9] = {"VSYNC", "RENDER SCALE", "ANTI-ALIASING", "DISPLAY", "SHOW FPS", "ASPECT RATIO", "FIELD OF VIEW", "SHARPEN", "RIGHT-STICK CAMERA"};
+const char *kPageLabels[3] = {"GRAPHICS", "DISPLAY", "CONTROLS"};
+const char *kPageHelp[3] = {"How the picture is drawn.", "How the picture is shown on your screen.", "How you play."};
 const char *kHelp[kRows] = {"Waits for each display refresh: no tearing.", "How much detail the game draws.",
                             "Smooths the edges of the picture.", "Plays in a window or fullscreen.",
                             "Shows the frame rate in the top left corner (also F2).",
-                            "The shape of the whole game. Choose your screen's shape; in battle you see more.", "How far you see in battle.", "Crisper edges, above 1X. Adds some grain.", "Restores this page's settings."};
+                            "The shape of the whole game. Choose your screen's shape; in battle you see more.", "How far you see in battle.", "Crisper edges, above 1X. Adds some grain.",
+                            "In battle, the right stick turns the camera.", "Restores this page's settings."};
 const char *kAaFull = "Not available at 4X: render scale already uses all samples.";
 const char *kAaNone = "Not available on this graphics card.";
 
 struct Tex { Texture2D t{}; int w = 0, h = 0; };      // w, h: the picture's size in its source texels
 struct Assets {
     bool tried = false, ok = false;
-    Tex label[8], pageLabel[2], pageHelp[2], labelDefault, onOff[2][2];          // onOff[ON/OFF][white/yellow]
+    Tex label[9], pageLabel[3], pageHelp[3], labelDefault, onOff[2][2];          // onOff[ON/OFF][white/yellow]
     Tex aspect[dw5xl::widescreen::kAspects][2], fov[dw5xl::pcsettings::kFovValues];   // aspect: white / yellow
     Tex word[2][2];                                   // WINDOW / FULLSCREEN, white / yellow
     Tex number[2][3][2];                              // [resolution / anti-aliasing][value][white / yellow]
@@ -1214,8 +1216,8 @@ void buildAssets()
         }
         return buildWord(ls, 9, 2, 4);
     };
-    for (int i = 0; i < 8; ++i) { const MImage w = word(kLabels[i]); if (!w.w) return fail(kLabels[i]); A.label[i] = upload(w); }
-    for (int i = 0; i < 2; ++i) { const MImage w = word(kPageLabels[i]); if (!w.w) return fail(kPageLabels[i]); A.pageLabel[i] = upload(w); }
+    for (int i = 0; i < 9; ++i) { const MImage w = word(kLabels[i]); if (!w.w) return fail(kLabels[i]); A.label[i] = upload(w); }
+    for (int i = 0; i < 3; ++i) { const MImage w = word(kPageLabels[i]); if (!w.w) return fail(kPageLabels[i]); A.pageLabel[i] = upload(w); }
     // Issue 027 v4: the MENU's rows and the state lists' words
     for (int i = 0; i < kMenuRows; ++i) { const MImage w = word(kMenuLabels[i]); if (!w.w) return fail(kMenuLabels[i]); A.menuLabel[i] = upload(w); }
     const char *listWords[4] = {"QUICK", "SLOT", "EMPTY", "UNDO LAST LOAD"};
@@ -1305,7 +1307,7 @@ void buildAssets()
     if (A.exe.size() < kSmallFontGlyphs + 95 * 160) return;
     auto smallText = [&](const char *text) { return smallImage(A.exe, text); };
     for (int r = 0; r < kRows; ++r) A.help[r] = upload(smallText(kHelp[r]));
-    for (int i = 0; i < 2; ++i) A.pageHelp[i] = upload(smallText(kPageHelp[i]));
+    for (int i = 0; i < 3; ++i) A.pageHelp[i] = upload(smallText(kPageHelp[i]));
     const char *bar[3] = {"Select", "Change", "Back"};
     for (int i = 0; i < 3; ++i) A.barText[i] = upload(smallText(bar[i]));
     A.ok = true;
@@ -1497,6 +1499,7 @@ void applyChanges(const dw5xl::pcsettings::Snapshot &s)
     ps2x::settings::saveText("sharpen", s.values.sharpen == 0 ? "on" : "off");
     if (dw5xl::widescreen::aspect() != s.values.aspect) dw5xl::widescreen::setAspect(dw5xl::widescreen::Aspect(s.values.aspect));
     if (dw5xl::widescreen::fov() != 80 + s.values.fov * 5) dw5xl::widescreen::setFov(80 + s.values.fov * 5);
+    if (dw5xl::camera::rightStick() != (s.values.camera == 0)) dw5xl::camera::setRightStick(s.values.camera == 0);
     clearChanged();
 }
 }
@@ -1540,6 +1543,7 @@ void drawOverlay()
         v.aspect = dw5xl::widescreen::aspect();
         v.fov = (dw5xl::widescreen::fov() - 80) / 5;
         v.sharpen = g_runtime->presentSharpen() ? 0 : 1;
+        v.camera = dw5xl::camera::rightStick() ? 0 : 1;
         setValues(v, gpuSamples);
         s = snapshot();
     }
@@ -1590,7 +1594,7 @@ void drawOverlay()
         if (s.mode == Mode::InPlay && !g_runtime->stateMessage().empty()) helpLines(dl, m, "");
         else image(dl, m, line, 24, 372, float(line.w) * 0.75f, 20);
     };
-    if (s.page == PageMenu) {                          // PC SETTINGS: GRAPHICS, DISPLAY
+    if (s.page == PageMenu) {                          // PC SETTINGS: GRAPHICS, DISPLAY, CONTROLS
         rowGlow(dl, m, 100.0f + 34.0f * s.row, A.pageLabel[s.row]);
         for (int r = 0; r < kMenuChoices; ++r) {
             const float y = 100.0f + 34.0f * r;
@@ -1603,12 +1607,14 @@ void drawOverlay()
     const Tex &pageName = A.pageLabel[s.page - 1];     // which page, at the title's right
     image(dl, m, pageName, 490.0f - float(pageName.w), 26, float(pageName.w), 28);
     const auto &rows = kPages[s.page - 1];
-    const auto screenRow = [](int r) { return r == kPageRows - 1 ? r + 1 : r; };   // an empty row before DEFAULT
+    const int pageRows = kRowsOnPage[s.page - 1];
+    const auto screenRow = [pageRows](int r) { return r == pageRows - 1 ? r + 1 : r; };   // an empty row before DEFAULT
     image(dl, m, A.glow, 0, 100.0f + 34.0f * screenRow(s.row) - 2, 144, 32, IM_COL32(255, 208, 96, 128));
-    int labelW = 0; for (const Tex &t : A.label) labelW = std::max(labelW, t.w);
+    int labelW = 0;                                    // one value column for GRAPHICS and DISPLAY; CONTROLS has longer names
+    for (int r = 0; r < RowDefault; ++r) if ((r == RowCamera) == (s.page == PageControls)) labelW = std::max(labelW, A.label[r].w);
     const float valueX = std::max(184.0f, 24.0f - 4.0f + float(labelW) + 14.0f);
-    const int values[8] = {s.values.vsync, s.values.resolution, s.values.antiAliasing, s.values.display, s.values.showFps, s.values.aspect, s.values.fov, s.values.sharpen};
-    for (int i = 0; i < kPageRows; ++i) {
+    const int values[9] = {s.values.vsync, s.values.resolution, s.values.antiAliasing, s.values.display, s.values.showFps, s.values.aspect, s.values.fov, s.values.sharpen, s.values.camera};
+    for (int i = 0; i < pageRows; ++i) {
         const Row r = rows[i];
         const float y = 100.0f + 34.0f * screenRow(i);
         const bool noAa = r == RowAntiAliasing && aaCount(s) == 1;    // issue 069: greyed out, on OFF
@@ -1625,7 +1631,7 @@ void drawOverlay()
         const int count = r == RowScale || r == RowAspect ? 3 : r == RowAntiAliasing ? aaCount(s) : 2;
         for (int v = 0; v < count; ++v) {
             const int cur = v == values[r] && !noAa ? 1 : 0;
-            if (r == RowVsync || r == RowShowFps || r == RowSharpen || (r == RowAntiAliasing && v == 0)) {   // ON / OFF pictures (OFF also for anti-aliasing)
+            if (r == RowVsync || r == RowShowFps || r == RowSharpen || r == RowCamera || (r == RowAntiAliasing && v == 0)) {   // ON / OFF pictures (OFF also for anti-aliasing)
                 const Tex &t = A.onOff[r == RowAntiAliasing ? 1 : v][cur];
                 image(dl, m, t, x, y, float(t.w), 28, noAa ? labelTint : IM_COL32_WHITE); x += float(t.w) + 12;
             } else if (r == RowDisplay) {
