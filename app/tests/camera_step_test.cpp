@@ -1,0 +1,215 @@
+// Issue 040: whole camera steps of dw5xl_camera.cpp, with small stand-ins for the game's functions.
+//
+// Translated game code stops wherever it is when the scheduler has something due, and is gone on with later. Called from
+// our own code it then comes back half done, with leftovers in the result registers: in the owner's play of 2026-12-25 the
+// camera flew 44000 away for a picture. Here such an interrupt is due all the time, and every step must come out the same.
+#include "dw5xl_release.h"
+#include "game_overrides.h"
+#include "ps2_runtime.h"
+#include "ps2_runtime_macros.h"
+#include "runtime/ee_scheduler.h"
+
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <memory>
+#include <random>
+#include <vector>
+
+using dw5xl::palUs;
+constexpr uint32_t kTableBase = 0x00113E00u, kTableEnd = 0x001ECB00u;
+extern const uint32_t g_ps2RecompiledFunctionTableBase = kTableBase;
+extern const uint32_t g_ps2RecompiledFunctionTableEnd = kTableEnd;
+extern const uint32_t g_ps2RecompiledFunctionTableSlotCount = (kTableEnd - kTableBase) / 4u;
+PS2Runtime::RecompiledFunction g_ps2RecompiledFunctionTable[(kTableEnd - kTableBase) / 4u] = {};
+
+namespace {
+constexpr uint32_t kPlace = palUs(0x001ECA50u, 0x001EBDE0u), kCentre = palUs(0x001EB8A0u, 0x001EAC30u), kLook = palUs(0x00146F80u, 0x00146F20u);
+constexpr uint32_t kViewMatrix = 0x00113EC8u, kRay = palUs(0x001BA250u, 0x001B9A50u), kGround = palUs(0x001BB590u, 0x001BAD90u);
+constexpr uint32_t kRecord = palUs(0x00473720u, 0x00471E20u), kMatrix = palUs(0x004746E0u, 0x00472DE0u), kPad = palUs(0x0036B280u, 0x00369980u);
+constexpr uint32_t kPlayer = palUs(0x004F4D40u, 0x004F3440u);
+constexpr uint32_t kInner = 0x00113E40u, kReturn = 0x00113E20u, kPosition = 0x00500000u, kStack = 0x01F00000u;
+
+int failures = 0;
+void require(bool ok, const char *what) { if (!ok) { std::fprintf(stderr, "FAIL: %s\n", what); ++failures; } }
+float readFloat(const uint8_t *ram, uint32_t at) { float value; std::memcpy(&value, ram + at, 4); return value; }
+void writeFloat(uint8_t *ram, uint32_t at, float value) { std::memcpy(ram + at, &value, 4); }
+uint32_t readWord(const uint8_t *ram, uint32_t at) { uint32_t value; std::memcpy(&value, ram + at, 4); return value; }
+void writeWord(uint8_t *ram, uint32_t at, uint32_t value) { std::memcpy(ram + at, &value, 4); }
+
+// A stand-in in two halves around a call, as the translator writes it: it comes back in between when the call says so.
+constexpr uint32_t kSecondHalf = 0x20u;
+void inner(uint8_t *, R5900Context *ctx, PS2Runtime *) { ctx->pc = getRegU32(ctx, 31); }
+template <class First, class Second>
+void twoHalves(uint32_t function, uint8_t *ram, R5900Context *ctx, PS2Runtime *runtime, First first, Second second)
+{
+    if (ctx->pc != function + kSecondHalf) {
+        const uint32_t stack = getRegU32(ctx, 29) - 0x20u;
+        SET_GPR_U32(ctx, 29, stack);
+        for (int i = 0; i < 4; ++i) writeWord(ram, stack + uint32_t(i) * 4u, getRegU32(ctx, i == 3 ? 31 : 4 + i));
+        first();
+        SET_GPR_U32(ctx, 31, function + kSecondHalf);
+        if (!runtime->dispatchGuestBranch(ram, ctx, kInner, function + kSecondHalf - 8u, function + kSecondHalf, PS2Runtime::GuestBranchKind::DirectCall, "JAL")) return;
+    }
+    const uint32_t stack = getRegU32(ctx, 29);
+    second(readWord(ram, stack), readWord(ram, stack + 4), readWord(ram, stack + 8));
+    SET_GPR_U32(ctx, 31, readWord(ram, stack + 12));
+    SET_GPR_U32(ctx, 29, stack + 0x20u);
+    ctx->pc = getRegU32(ctx, 31);
+}
+void place(uint8_t *ram, R5900Context *ctx, PS2Runtime *runtime)
+{
+    const uint32_t record = getRegU32(ctx, 4);
+    twoHalves(kPlace, ram, ctx, runtime, [&] { writeFloat(ram, record + 0x34u, 0.0f); }, [&](uint32_t record, uint32_t position, uint32_t) {
+        writeFloat(ram, record + 0x34u, readFloat(ram, position + 4) - 140.0f);
+        writeFloat(ram, record + 0x20u, -0.192f);
+        std::memcpy(ram + record + 0x70u, ram + position, 12);
+    });
+}
+void ground(uint8_t *ram, R5900Context *ctx, PS2Runtime *runtime)
+{
+    twoHalves(kGround, ram, ctx, runtime, [&] { ctx->f[0] = 44918.53f; }, [&](uint32_t, uint32_t, uint32_t) { ctx->f[0] = 0.0f; });
+}
+void ray(uint8_t *ram, R5900Context *ctx, PS2Runtime *runtime)
+{
+    twoHalves(kRay, ram, ctx, runtime, [&] { SET_GPR_U32(ctx, 2, 0x7F7FFFFFu); }, [&](uint32_t, uint32_t, uint32_t) { SET_GPR_U32(ctx, 2, 0u); });
+}
+void look(uint8_t *ram, R5900Context *ctx, PS2Runtime *runtime)
+{
+    twoHalves(kLook, ram, ctx, runtime, [] {}, [&](uint32_t cam, uint32_t, uint32_t) {
+        writeFloat(ram, kRecord + cam * 0x100u + 0x14u, -std::sin(readFloat(ram, kRecord + cam * 0x100u + 0x20u)));
+    });
+}
+void viewMatrix(uint8_t *ram, R5900Context *ctx, PS2Runtime *runtime)
+{
+    twoHalves(kViewMatrix, ram, ctx, runtime, [] {}, [&](uint32_t matrix, uint32_t place, uint32_t direction) {
+        std::memcpy(ram + matrix, ram + place, 12);
+        std::memcpy(ram + matrix + 16u, ram + direction, 12);
+    });
+}
+void centre(uint8_t *, R5900Context *ctx, PS2Runtime *) { ctx->pc = getRegU32(ctx, 31); }
+
+struct Battle {
+    std::unique_ptr<PS2Runtime> runtime = std::make_unique<PS2Runtime>();
+    uint8_t *ram = nullptr;
+    Battle()
+    {
+        if (!runtime->memory().initialize()) { std::fputs("no memory\n", stderr); std::exit(1); }
+        ram = runtime->memory().getRDRAM();
+        const struct { uint32_t address, first; PS2Runtime::RecompiledFunction function; } game[] = {
+            {kPlace, 0x27BDFE50u, place}, {kCentre, 0x27BDFF80u, centre}, {kLook, 0x27BDFF70u, look},
+            {kViewMatrix, 0x27BDFF50u, viewMatrix}, {kRay, 0x27BDFEF0u, ray}, {kGround, 0x27BDFF90u, ground}};
+        for (const auto &item : game) {
+            writeWord(ram, item.address, item.first);
+            for (const uint32_t half : {0u, kSecondHalf}) g_ps2RecompiledFunctionTable[(item.address + half - kTableBase) / 4u] = item.function;
+        }
+        g_ps2RecompiledFunctionTable[(kInner - kTableBase) / 4u] = inner;
+        ps2_game_overrides::applyMatching(*runtime, DW5XL_SERIAL, 0, 0, false);
+        ram[kPlayer + 5u] = 1;                                         // one player: camera 0, pad 0
+        writeFloat(ram, kRecord + 0x34u, -140.0f);                     // y grows downwards
+        writeFloat(ram, kRecord + 0x38u, -700.0f);
+        writeFloat(ram, kRecord + 0x20u, -0.192f);
+        writeWord(ram, kPad + 0x148u, 1);                              // the game has a pad and reads it
+        run(kCentre, 0);
+    }
+    // The pad as the controller sends it (+0x122), and after the game's own dead zone (+0x160; centred without a pad).
+    void stick(uint8_t x, uint8_t y)
+    {
+        const int dx = int(x) - 0x7F, dy = int(y) - 0x7F;
+        const bool centred = dx * dx + dy * dy < 0x1000 || readWord(ram, kPad + 0x148u) != 1;
+        ram[kPad + 0x122u] = x;
+        ram[kPad + 0x123u] = y;
+        ram[kPad + 0x160u] = centred ? 0x7F : x;
+        ram[kPad + 0x161u] = centred ? 0x7F : y;
+    }
+    // As the scheduler does it: from where the game stopped, until it is back at the caller.
+    void run(uint32_t function, uint32_t a0, uint32_t a1 = 0)
+    {
+        R5900Context ctx{};
+        SET_GPR_U32(&ctx, 4, a0);
+        SET_GPR_U32(&ctx, 5, a1);
+        SET_GPR_U32(&ctx, 29, kStack);
+        SET_GPR_U32(&ctx, 31, kReturn);
+        ctx.pc = function;
+        for (int i = 0; i < 1000 && ctx.pc != kReturn; ++i) runtime->lookupFunction(ctx.pc)(ram, &ctx, runtime.get());
+        require(ctx.pc == kReturn && getRegU32(&ctx, 29) == kStack, "the step comes back to its caller");
+    }
+    void step(bool interrupted)
+    {
+        runtime->eeScheduler().stepVSyncTicksForTesting();
+        writeFloat(ram, kPosition, readFloat(ram, kPosition) + 5.0f);  // he walks
+        if (interrupted) runtime->postEeEvent(EeEvent{});              // due from here on: nobody serves it
+        run(kPlace, kRecord, kPosition);
+    }
+    std::vector<uint8_t> view() const
+    {
+        std::vector<uint8_t> bytes(ram + kRecord, ram + kRecord + 0x80u);
+        bytes.insert(bytes.end(), ram + kMatrix, ram + kMatrix + 0x40u);
+        return bytes;
+    }
+    float angle() const { return std::atan2(readFloat(ram, kRecord + 0x30u) - readFloat(ram, kPosition), -(readFloat(ram, kRecord + 0x38u))) * 57.29578f; }
+    float away() const { return std::hypot(readFloat(ram, kRecord + 0x30u) - readFloat(ram, kPosition), readFloat(ram, kRecord + 0x38u)); }
+};
+
+// 40 steps, the stick held right and down, then let go. Every step's view.
+std::vector<std::vector<uint8_t>> walk(bool interrupted, float &farthest)
+{
+    Battle battle;
+    std::vector<std::vector<uint8_t>> views;
+    farthest = 0.0f;
+    for (int i = 0; i < 40; ++i) {
+        battle.stick(i < 25 ? 255 : 127, i < 25 ? 255 : 127);
+        battle.step(interrupted);
+        views.push_back(battle.view());
+        farthest = std::max(farthest, battle.away());
+    }
+    return views;
+}
+// The degrees turned in ten steps with the stick at `x`. He walks: without a stick the camera trails, as the game's own.
+float turned(uint8_t x, bool ready)
+{
+    Battle battle;
+    writeWord(battle.ram, kPad + 0x148u, ready ? 1u : 0u);
+    battle.stick(127, 200);                                            // the first step holds the direction
+    battle.step(false);
+    const float before = battle.angle();
+    for (int i = 0; i < 10; ++i) { battle.stick(x, 127); battle.step(false); }
+    return std::fabs(battle.angle() - before);
+}
+}
+
+int main()
+{
+    const auto folder = std::filesystem::temp_directory_path() / ("dw5xl-camera-step-" + std::to_string(std::random_device{}()));
+    std::filesystem::create_directories(folder);
+#ifdef _WIN32
+    _putenv_s("PS2X_GS_BACKEND", "cpu");                               // nothing is drawn
+    _putenv_s("PS2X_SETTINGS_FILE", (folder / "dw5xl.ini").string().c_str());
+#else
+    setenv("PS2X_GS_BACKEND", "cpu", 1);
+    setenv("PS2X_SETTINGS_FILE", (folder / "dw5xl.ini").string().c_str(), 1);
+#endif
+    float farthest = 0.0f, farthestInterrupted = 0.0f;
+    const auto quiet = walk(false, farthest), interrupted = walk(true, farthestInterrupted);
+    require(farthest > 600.0f && farthest < 800.0f, "undisturbed: the camera stays near him");
+    require(quiet.front() != quiet.back(), "undisturbed: the stick moves the camera");
+    std::fprintf(stderr, "farthest from him: %.1f undisturbed, %.1f with an interrupt due\n", farthest, farthestInterrupted);
+    int different = 0;
+    for (size_t i = 0; i < quiet.size(); ++i) different += quiet[i] != interrupted[i];
+    std::fprintf(stderr, "steps that differ with an interrupt due: %d of %d\n", different, int(quiet.size()));
+    require(different == 0, "an interrupt that is due changes nothing");
+
+    const float third = turned(170, true), rest = turned(150, true), full = turned(255, true);
+    const float none = turned(255, false), trails = turned(127, false);
+    std::fprintf(stderr, "turned in ten steps: %.2f at a third of the way, %.2f near the centre, %.2f fully out; without a pad %.2f, and %.2f with a centred stick\n", third, rest, full,
+                 none, trails);
+    require(third > 0.1f && third < full * 0.2f, "a stick a third of the way out turns slowly (the game's own dead zone is half of it)");
+    require(rest < 0.01f, "a worn stick near the centre does nothing");
+    require(std::fabs(none - trails) < 0.01f, "without a pad an old stick value does nothing");
+
+    std::filesystem::remove_all(folder);
+    if (!failures) std::puts("camera steps: PASS");
+    return failures ? 1 : 0;
+}

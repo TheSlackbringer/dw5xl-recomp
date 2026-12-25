@@ -10,6 +10,7 @@
 //               sees it and does not work against it.
 // L1 runs the game's centring camera, which ends both: the camera is the game's own until the stick is used again.
 #include "dw5xl_camera.h"
+#include "dw5xl_game_call.h"
 #include "dw5xl_release.h"
 #include "game_overrides.h"
 #include "ps2_runtime.h"
@@ -35,7 +36,10 @@ constexpr uint32_t kRay = palUs(0x001BA250u, 0x001B9A50u);             // (camer
 constexpr uint32_t kGround = palUs(0x001BB590u, 0x001BAD90u);          // (point): the ground's height there
 constexpr uint32_t kCameraRecords = palUs(0x00473720u, 0x00471E20u);   // 0x100 per camera, see below
 constexpr uint32_t kMatrices = palUs(0x004746E0u, 0x00472DE0u);        // 0x40 per camera
-constexpr uint32_t kPads = palUs(0x0036B280u, 0x00369980u);            // 0x1C0 per pad; +0x160: RX RY LX LY
+constexpr uint32_t kPads = palUs(0x0036B280u, 0x00369980u);            // 0x1C0 per pad
+// In a pad's record: RX RY LX LY as the controller sent them, and whether the game has this pad. The sticks at +0x160 are
+// the same after the game's own dead zone, half of the stick's way: too much for a camera.
+constexpr uint32_t kSticks = 0x122u, kPadReady = 0x148u;
 constexpr uint32_t kPlayers = palUs(0x004F4D40u, 0x004F3440u);         // the two player records (dw5xl_camera.h)
 // In a camera's record: its up vector, direction, angles (x: pitch, y: yaw), place, and the character's last position.
 constexpr uint32_t kUp = 0x00u, kDirection = 0x10u, kPitch = 0x20u, kAt = 0x30u, kLastPosition = 0x70u;
@@ -88,7 +92,7 @@ struct GameCall {
         for (int i = 0; i < 5; ++i) SET_GPR_U32(&ctx, 4 + i, arguments[i]);
         SET_GPR_U32(&ctx, 29, room);
         ctx.pc = function;
-        runtime->lookupFunction(function)(ram, &ctx, runtime);
+        dw5xl::runGameFunction(runtime->lookupFunction(function), ram, &ctx, runtime);
     }
 };
 
@@ -132,7 +136,7 @@ void trace(const uint8_t *ram, const char *when, uint64_t tick, uint32_t cam, co
     const float x = readFloat(record + kAt) - at[0], z = readFloat(record + kAt + 8) - at[2];
     std::fprintf(stderr, "[camera] %s tick=%llu cam=%u stick=%u push=%.3f angle=%.3f distance=%.2f height=%.2f char=%.2f,%.2f,%.2f yaw=%.4f "
                  "pitch=%.4f lookY=%.4f held=%d tilt=%.4f ours=%d\n", when,
-                 static_cast<unsigned long long>(tick), cam, unsigned(ram[kPads + 0x160u]), push, std::atan2(x, z) * 57.29578f, std::sqrt(x * x + z * z),
+                 static_cast<unsigned long long>(tick), cam, unsigned(ram[kPads + kSticks]), push, std::atan2(x, z) * 57.29578f, std::sqrt(x * x + z * z),
                  readFloat(record + kAt + 4) - at[1], at[0], at[1], at[2], readFloat(record + kPitch + 4), readFloat(record + kPitch),
                  readFloat(record + kDirection + 4), int(g_cameras[cam].held), g_cameras[cam].tilt, int(ours));
 }
@@ -154,8 +158,9 @@ void place(uint8_t *ram, R5900Context *ctx, PS2Runtime *runtime)
     const bool on = g_rightStick.load(std::memory_order_relaxed);
     const int pad = on ? dw5xl::camera::padOf(ram + kPlayers, cam) : -1;
     if (pad < 0) { camera.held = false; camera.tilt = 0.0f; }
-    const uint8_t *stick = ram + kPads + uint32_t(std::max(pad, 0)) * 0x1C0u + 0x160u;
-    const float push = pad < 0 ? 0.0f : dw5xl::camera::push(stick[0]), lift = pad < 0 ? 0.0f : dw5xl::camera::push(stick[1]);
+    const uint8_t *padRecord = ram + kPads + uint32_t(std::max(pad, 0)) * 0x1C0u, *stick = padRecord + kSticks;
+    const bool ready = pad >= 0 && padRecord[kPadReady] == 1;           // without a pad the last values stay there
+    const float push = ready ? dw5xl::camera::push(stick[0]) : 0.0f, lift = ready ? dw5xl::camera::push(stick[1]) : 0.0f;
 
     const bool centres = g_autoCenter.load(std::memory_order_relaxed);
     const float stepX = at[0] - readFloat(record + kLastPosition), stepZ = at[2] - readFloat(record + kLastPosition + 8);
@@ -175,7 +180,7 @@ void place(uint8_t *ram, R5900Context *ctx, PS2Runtime *runtime)
         writeFloat(record + kAt + 8, z);
     }
     if (g_trace) trace(ram, "turned", tick, cam, at, push, ours);
-    originalPlace(ram, ctx, runtime);
+    dw5xl::runGameFunction(originalPlace, ram, ctx, runtime);
 
     camera.game = readView(record);
     // Stick up looks up: the camera goes down. AUTO-CENTER takes the tilt back as he runs, about as slowly as the game's own height.
