@@ -326,7 +326,8 @@ def linux(build, recomp_build, sdk, ffmpeg, appimage_tools, test):
         'from your own disc. The compiler and all build tools are included; no downloads are needed.\n'
         'Later starts open the game directly. Saves, settings, game data and logs stay in\n'
         '$XDG_DATA_HOME/dw5xl (normally ~/.local/share/dw5xl), separate from this AppImage.\n\n'
-        'Requires x86-64 with AVX2, Linux glibc 2.31 or newer and a Vulkan graphics driver.\n'
+        'Requires x86-64 with AVX2 (with only AVX, the game is built in a slower compatibility mode),\n'
+        'Linux glibc 2.31 or newer and a Vulkan graphics driver.\n'
         f'Source: https://github.com/TheSlackbringer/dw5xl-recomp, build {version}, GPL-3.0.\n'
         'The download contains our sources and freely licensed tools, with no game data or game binary.\n')
     licenses = stage / 'LICENSES'

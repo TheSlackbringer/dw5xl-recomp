@@ -226,7 +226,7 @@ SetupSteps defaultSetupSteps()
                              else c.progress(0.0,p.phase=="configure"?"configuring the build":"building and linking");
                          },
                          executable, error, c.cancelFlag(), o.dataDir.empty() ? fs::path() : o.dataDir / "recomp",
-                         c.timing(), c.timingParent(), o.version->name);
+                         c.timing(), c.timingParent(), o.version->name, o.cpuLevel);
     };
     return s;
 }
@@ -368,6 +368,7 @@ void SetupRun::run()
                 {
                     ps2recomp::timing::Stage verify(m_timing.get(),"package_verify",total.id());
                     if(packageIdentity(package,error)!=packageKey) {m_completed=false;fail("package changed during setup");}
+                    else if(!recordCpuLevel(m_options.effectiveBuildDir(),m_options.cpuLevel,error)) {m_completed=false;fail(error);}
                     else if(!atomicWrite(m_options.effectiveBuildDir()/"ready.record",packageKey+"\n",error)) {m_completed=false;fail(error);}
                     verify.finish(m_completed?"success":"failed");
                 }
@@ -460,6 +461,10 @@ void SetupRun::runSteps()
     // Check: both images are recognised before anything is written.
     enter(Step::Check);
     ctx.log(std::string("version: ") + m_options.version->name);
+    if (!m_options.installOnly)
+        ctx.log("compiling for: " + m_options.cpuLevel);
+    if (!m_options.cpuNote.empty())
+        ctx.log(m_options.cpuNote);
     const auto discs = m_options.discs;
     ps2recomp::timing::Stage checkTime(ctx.timing(), "check", setupTiming);
     struct Image

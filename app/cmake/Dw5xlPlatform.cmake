@@ -3,17 +3,32 @@
 # the targets used before Windows support: -march=x86-64-v3 and, for lifted VU1
 # code, -frounding-math -ffp-contract=off.
 
+# The CPU the game is compiled for (issue 056). The player's PC compiles its own copy, so the launcher picks the level
+# from the PC's CPU (setup/cpu_level.cpp). Developer builds and CI stay on the default.
+set(DW5XL_CPU_LEVEL x86-64-v3 CACHE STRING "CPU to compile the game for: x86-64-v3 (AVX2), or avx (older CPUs)")
+set_property(CACHE DW5XL_CPU_LEVEL PROPERTY STRINGS x86-64-v3 avx)
+if(DW5XL_CPU_LEVEL STREQUAL "x86-64-v3")
+    set(DW5XL_MARCH -march=x86-64-v3)
+elseif(DW5XL_CPU_LEVEL STREQUAL "avx")
+    set(DW5XL_MARCH -march=x86-64-v2 -mavx)
+else()
+    message(FATAL_ERROR "DW5XL_CPU_LEVEL must be x86-64-v3 or avx")
+endif()
+
 if(MSVC AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
     # clang-cl (recommended on Windows): same LLVM code generation as Linux.
     # Plain -f options are ignored by clang-cl, so pass them through /clang:.
-    set(DW5XL_ARCH_FLAGS -march=x86-64-v3)
+    set(DW5XL_ARCH_FLAGS ${DW5XL_MARCH})
     set(DW5XL_STRICT_FP_FLAGS /clang:-frounding-math /clang:-ffp-contract=off)
 elseif(MSVC)
     # cl.exe: nearest equivalents. Not bit-identical with the clang builds.
     set(DW5XL_ARCH_FLAGS /arch:AVX2)
+    if(DW5XL_CPU_LEVEL STREQUAL "avx")
+        set(DW5XL_ARCH_FLAGS /arch:AVX)
+    endif()
     set(DW5XL_STRICT_FP_FLAGS /fp:strict)
 else()
-    set(DW5XL_ARCH_FLAGS -march=x86-64-v3)
+    set(DW5XL_ARCH_FLAGS ${DW5XL_MARCH})
     set(DW5XL_STRICT_FP_FLAGS -frounding-math -ffp-contract=off)
 endif()
 

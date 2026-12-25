@@ -13,6 +13,7 @@
 //   dw5xl_setup --version PAL|US        release: this version, without asking
 //   dw5xl_setup --choose                release: ask for the version, also with one installed (to add the other)
 #include "codegen.h"
+#include "cpu_level.h"
 #include "install_state.h"
 #include "run_process.h"
 #include "setup_layout.h"
@@ -103,6 +104,11 @@ int main(int argc, char **argv)
         options.tools = layout.tools;
     }
     options.root = root;
+    // Issue 056: the CPU decides what the game is compiled for, or that it cannot run here at all. Said before the
+    // disc is looked at and before the long compile.
+    const CpuChoice cpu = thisPcsCpu();
+    options.cpuLevel = cpu.level;
+    options.cpuNote = cpu.note;
 
     // Release package: the launcher.
     const std::string release = root.empty() ? std::string() : firstLine(root / "BUILD_ID");
@@ -156,8 +162,8 @@ int main(int argc, char **argv)
     };
     const auto readyToPlay = [&](const GameVersion *v) {
         std::string readyError;
-        return !release.empty() && layoutError.empty() && !args.rebuild && installed(v) && fs::exists(gameOf(*v)) &&
-               buildReady(root, folder(*v) / "build", release, readyError);
+        return !release.empty() && layoutError.empty() && cpu.problem.empty() && !args.rebuild && installed(v) &&
+               fs::exists(gameOf(*v)) && buildReady(root, folder(*v) / "build", release, readyError, cpu.level);
     };
     if (args.checkReady)
     {
@@ -165,7 +171,8 @@ int main(int argc, char **argv)
         std::printf("%s\n", ready ? "ready" : "setup required");
         return ready ? 0 : 3;
     }
-    if (!release.empty() && layoutError.empty() && !args.noWindow && args.xlIso.empty() && args.version.empty())
+    if (!release.empty() && layoutError.empty() && cpu.problem.empty() && !args.noWindow && args.xlIso.empty() &&
+        args.version.empty())
     {
         const bool asked = takeVersionChoiceRequest(playerDir) || args.choose;
         if (installedCount > 1 || (asked && installedCount == 1))
@@ -186,6 +193,11 @@ int main(int argc, char **argv)
             std::fprintf(stderr, "dw5xl_setup: %s\n", layoutError.c_str());
             return 2;
         }
+        if (!cpu.problem.empty())
+        {
+            std::fprintf(stderr, "%s\n", cpu.problem.c_str());
+            return 2;
+        }
         if (args.xlIso.empty() && installedCount > 1 && args.version.empty())
         {
             std::fprintf(stderr, "dw5xl_setup: PAL and US are both installed: add --version PAL or --version US\n");
@@ -204,6 +216,7 @@ int main(int argc, char **argv)
         return rc;
     }
     WizardConfig config{options, layoutError, args.xlIso, args.dw5Iso};
+    config.cpuProblem = cpu.problem;
     if (release.empty())
         config.installed = installedVersion(root);
     else

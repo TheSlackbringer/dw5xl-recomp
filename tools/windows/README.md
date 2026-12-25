@@ -6,7 +6,7 @@ The Windows build uses the same compiler family and flags as Linux: clang (as `c
 
 ## Prerequisites
 
-- Windows 10 1809 or later, or Windows 11, x64. The CPU must support AVX2/FMA/BMI2 (x86-64-v3, the same requirement as Linux). Install a current GPU driver with Vulkan support.
+- Windows 10 1809 or later, or Windows 11, x64. The CPU must support AVX2/FMA/BMI2 (x86-64-v3, the same requirement as Linux); for an older CPU with AVX, configure with `-DDW5XL_CPU_LEVEL=avx`. Install a current GPU driver with Vulkan support.
 - Visual Studio 2022 or Build Tools for Visual Studio 2022, with:
   - **Desktop development with C++** (MSVC v143 and a Windows 10/11 SDK). This is required even with clang-cl, because clang-cl uses the MSVC headers, libraries and the Windows SDK.
   - **C++ Clang Compiler for Windows** (`clang-cl`, `lld-link`, `llvm-lib`). Alternatively, install LLVM for Windows to `C:\Program Files\LLVM`. Linux currently builds with clang 23. If the Clang bundled with Visual Studio rejects the code, install a current LLVM release; the script prefers `clang-cl` on `PATH`.

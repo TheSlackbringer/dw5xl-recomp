@@ -272,8 +272,19 @@ std::string packageIdentity(const fs::path &root,std::string &error)
     {if(error.empty()) error="VU producer identity unavailable";return {};}
     return cacheKey(inputs,{{"purpose","completed-release-inputs-1"},{"vu_producer",producer}},error);
 }
-bool buildReady(const fs::path &root,const fs::path &build,const std::string &release,std::string &error)
+std::string builtCpuLevel(const fs::path &build)
 {
+    std::ifstream in(build/"cpu-level.record");std::string level;std::getline(in,level);
+    return level.empty()?kCpuLevelV3:level;
+}
+bool recordCpuLevel(const fs::path &build,const std::string &cpuLevel,std::string &error)
+{
+    return atomicWrite(build/"cpu-level.record",cpuLevel+"\n",error);
+}
+bool buildReady(const fs::path &root,const fs::path &build,const std::string &release,std::string &error,
+                const std::string &cpuLevel)
+{
+    if(builtCpuLevel(build)!=cpuLevel) return false;
     const auto first=[](const fs::path &p) {std::ifstream in(p);std::string s;std::getline(in,s);return s;};
     if(first(build/"built-from.txt")!=release || release.empty()) return false;
     const auto stored=first(build/"ready.record");

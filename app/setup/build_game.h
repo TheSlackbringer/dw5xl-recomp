@@ -20,6 +20,10 @@ struct BuildTools
     std::filesystem::path ffmpegRoot;           // Linux release: prebuilt include/ and lib/
 };
 
+// The CPU the game is compiled for (issue 056; DW5XL_CPU_LEVEL in app/cmake/Dw5xlPlatform.cmake). cpu_level.h picks it.
+inline constexpr const char *kCpuLevelV3 = "x86-64-v3"; // AVX2: every PC until 056
+inline constexpr const char *kCpuLevelAvx = "avx";      // older CPUs: x86-64-v2 with AVX
+
 struct BuildProgress
 {
     int done = 0, total = 0; // Ninja's [done/total]; total 0 while configuring
@@ -28,10 +32,11 @@ struct BuildProgress
 
 // The CMake arguments used to configure the game build (also used by the test and CI).
 // `recompRoot`: where the generated code is (empty: the project's recomp/; a release: <data>/recomp).
-// `version`: PAL or US, always given so that a build folder never keeps another version's setting.
+// `version` (PAL or US) and `cpuLevel` are always given so that a build folder never keeps another setting.
 std::vector<std::string> gameConfigureArgs(const std::filesystem::path &root, const std::filesystem::path &buildDir,
                                            const BuildTools &tools, const std::filesystem::path &recompRoot = {},
-                                           const std::string &version = "PAL");
+                                           const std::string &version = "PAL",
+                                           const std::string &cpuLevel = kCpuLevelV3);
 
 // A release in a new folder (a newer version unzipped elsewhere): CMake refuses a build folder configured for
 // another source folder. If `buildDir` was configured for a different `sourceDir`, its CMake configuration
@@ -50,6 +55,7 @@ bool buildGame(const std::filesystem::path &root, const std::filesystem::path &b
                const std::filesystem::path &logFile, const std::function<void(const BuildProgress &)> &progress,
                std::filesystem::path &executable, std::string &error, const std::atomic<bool> *cancel = nullptr,
                const std::filesystem::path &recompRoot = {}, ps2recomp::timing::Session *timing = nullptr,
-               uint64_t timingParent = 0, const std::string &version = "PAL");
+               uint64_t timingParent = 0, const std::string &version = "PAL",
+               const std::string &cpuLevel = kCpuLevelV3);
 
 } // namespace dw5xl::setup

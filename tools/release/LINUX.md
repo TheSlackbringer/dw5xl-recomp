@@ -11,7 +11,8 @@ or an update. Identical files keep their timestamps, so a changing AppImage
 mount path does not discard the player's compiled objects. Normal later starts
 skip this synchronization and launch the game directly.
 
-The target is x86-64 with AVX2, glibc 2.31 or newer, and a Vulkan graphics driver.
+The target is x86-64 with AVX2 (or AVX: the launcher then builds the game in compatibility mode,
+`DW5XL_CPU_LEVEL=avx`), glibc 2.31 or newer, and a Vulkan graphics driver.
 The compiler baseline is built in the pinned Steam Runtime 3 SDK; it does not
 require a compiler, Git or Python on the player's system.
 

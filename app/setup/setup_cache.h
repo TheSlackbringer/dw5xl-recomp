@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <atomic>
 #include <optional>
+#include "build_game.h"
 
 namespace dw5xl::setup {
 struct CacheInput
@@ -31,8 +32,12 @@ bool vuRuntimeInputs(std::vector<CacheInput> &inputs, std::string &error);
 const char *vuProducerIdentity();
 bool treeInputs(const std::filesystem::path &root,const std::string &label,std::vector<CacheInput> &inputs,std::string &error);
 std::string packageIdentity(const std::filesystem::path &root,std::string &error);
+// `cpuLevel`: the level of this PC (issue 056). A build for another one (a data folder that moved, a new CPU) is not ready.
 bool buildReady(const std::filesystem::path &root,const std::filesystem::path &build,
-                 const std::string &release,std::string &error);
+                 const std::string &release,std::string &error,const std::string &cpuLevel=kCpuLevelV3);
+// The level the build in `build` was made for, written when it was finished. Builds from before 056 have none: x86-64-v3.
+std::string builtCpuLevel(const std::filesystem::path &build);
+bool recordCpuLevel(const std::filesystem::path &build,const std::string &cpuLevel,std::string &error);
 
 class SetupLease
 {

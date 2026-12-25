@@ -29,6 +29,7 @@ A native PC port of **Dynasty Warriors 5: Xtreme Legends** for the PlayStation 2
 - **Dynasty Warriors 5: Xtreme Legends**, English PAL (`SLES_538.60`) or US (`SLUS_212.99`), as an `.iso`. Required.
 - Optional: **Dynasty Warriors 5** of the same version (PAL with PAL, US with US), English PAL (`SLES_533.39`) or US (`SLUS_211.53`), to unlock the original game's Musou and Free modes through **Load Original** in the game.
 - A 64-bit CPU with AVX2 (Intel since 2013, AMD Ryzen) and a graphics card with a current Vulkan driver; about 10 GB of free space for each version you install.
+  - **Older CPUs with AVX but no AVX2** (Intel Core and AMD FX from 2011 on): setup builds the game in a compatibility mode for them, which may run slower in big fights. This is new and has not been tried on such a CPU yet.
 - Windows 10 (1903 or newer) / 11, or Linux with glibc 2.31 or newer.
 
 Your disc decides the version. You can have both PAL and US, but one version's Xtreme Legends does not take the other's Dynasty Warriors 5. Other regions and revisions are not supported (every file is checked against known checksums).

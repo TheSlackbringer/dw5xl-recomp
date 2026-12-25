@@ -119,6 +119,7 @@ struct Wizard
 {
     SetupOptions base; // base.installOnly: player install
     std::string layoutError;
+    std::string cpuProblem;
     const GameVersion *installedVersion = nullptr;
     DiscField xl{"Dynasty Warriors 5 Xtreme Legends (PAL or US) disc image"};
     DiscField dw5{"Dynasty Warriors 5 (same version) disc image - optional, for Load Original"};
@@ -151,7 +152,7 @@ struct Wizard
     bool canStart() const
     {
         const bool xlOk = xl.disc != nullptr || (xl.installed && xl.path[0] == '\0');
-        return layoutError.empty() && xlOk && version() && (dw5.path[0] == '\0' || dw5.disc) && mismatch().empty();
+        return layoutError.empty() && cpuProblem.empty() && xlOk && version() && (dw5.path[0] == '\0' || dw5.disc) && mismatch().empty();
     }
 
     void start()
@@ -283,6 +284,19 @@ struct Wizard
         if (!layoutError.empty())
             ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.4f, 1), "This package is incomplete: %s", layoutError.c_str());
 
+        if (!cpuProblem.empty())
+        {
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.45f, 0.4f, 1));
+            ImGui::TextWrapped("%s", cpuProblem.c_str());
+            ImGui::PopStyleColor();
+            ImGui::Spacing();
+        }
+        else if (!base.cpuNote.empty())
+        {
+            ImGui::TextWrapped("%s", base.cpuNote.c_str());
+            ImGui::Spacing();
+        }
+
         if (xl.installed && !run && !base.installOnly)
         {
             ImGui::TextWrapped("Your game files are already installed. Start builds the game for this version.");
@@ -367,6 +381,7 @@ const GameVersion *runWizardWindow(const WizardConfig &config)
     Wizard w;
     w.base = config.base;
     w.layoutError = config.layoutError;
+    w.cpuProblem = config.cpuProblem;
     w.installedVersion = config.installed;
     w.xl.installed = config.discInstalled;
     w.dw5.installed = config.dw5Installed;

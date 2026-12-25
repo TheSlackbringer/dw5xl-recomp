@@ -21,6 +21,7 @@ struct WizardConfig
     bool discInstalled = false;     // the XL files are already in the data folder: Start works without an image
     bool dw5Installed = false;      // the DW5 files (Load Original) are already in the data folder
     bool closeWhenFinished = false; // the release launcher: close the window when done (the game starts next)
+    std::string cpuProblem; // shown instead of allowing a start: the game cannot run on this CPU (issue 056)
 };
 
 // Runs the wizard in its own window until the player closes it. Returns the version a finished run set up, else

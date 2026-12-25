@@ -67,6 +67,8 @@ struct SetupOptions
     bool usePersistentBuilder=false;
     bool reuseGenerated=false;
     bool forceGenerate=false; // explicit --rebuild bypasses generation reuse
+    std::string cpuLevel=kCpuLevelV3; // the CPU to compile for (issue 056), recorded beside a release's finished build
+    std::string cpuNote;              // the line for the player when it is not the usual one
 
     std::filesystem::path effectiveDataDir() const { return dataDir.empty() ? root : dataDir; }
     std::filesystem::path effectiveBuildDir() const

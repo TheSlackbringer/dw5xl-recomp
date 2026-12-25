@@ -240,6 +240,11 @@ int main(int argc, char **argv)
         require(has(win, "-DCMAKE_MAKE_PROGRAM=C:/DW5XL/tools/ninja.exe"), "bundled Ninja");
         require(has(win, "-DPS2X_FFMPEG_PREBUILT_URL=C:/DW5XL/tools/ffmpeg.zip"), "bundled FFmpeg, no download");
         require(!hasPrefix(win, "-DCMAKE_CXX_COMPILER="), "no host compiler on Windows");
+        require(has(win, "-DDW5XL_CPU_LEVEL=x86-64-v3") && !has(win, "-DDW5XL_CPU_LEVEL=avx"),
+                "056: for a CPU with AVX2 unless told otherwise, and always said, so a build folder keeps no other level");
+        const auto older = gameConfigureArgs("C:/DW5XL", "C:/DW5XL/build", windows, {}, "PAL", kCpuLevelAvx);
+        require(has(older, "-DDW5XL_CPU_LEVEL=avx") && !has(older, "-DDW5XL_CPU_LEVEL=x86-64-v3") && older.size() == win.size(),
+                "056: a CPU without AVX2 changes the level and nothing else");
 
         const auto lnx = gameConfigureArgs("/home/p/dw5xl", "/home/p/dw5xl/build", BuildTools{});
         require(has(lnx, "-DCMAKE_CXX_COMPILER=clang++") && has(lnx, "-DCMAKE_LINKER_TYPE=LLD"), "clang + lld");
