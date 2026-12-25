@@ -24,6 +24,7 @@ void second(int fields, double rate, int step, float &degrees, float &distance)
     float x = 100.0f, z = 50.0f - 700.0f;                    // behind a character at (100, 50) that looks along +z
     for (int f = 0; f < fields; f += step) turnAround(x, z, 100.0f, 50.0f, turnFor(push(255), uint64_t(step), rate));
     degrees = std::atan2(100.0f - x, 50.0f - z) * 57.29578f;  // where the camera now looks; 0 before
+    if (degrees < 0.0f) degrees += 360.0f;                    // more than half a turn
     distance = std::hypot(x - 100.0f, z - 50.0f);
 }
 }
@@ -39,7 +40,8 @@ int main()
     second(50, 50.0, 1, pal, far1);
     second(60, 60.0 / 1.001, 1, us, far2);
     second(50, 50.0, 2, slow, far3);                          // a battle that steps every second field
-    require(near(pal, 120.0f, 0.5f) && near(us, pal, 0.5f) && near(slow, pal, 0.5f), "120 degrees a second on PAL, US and in a slow battle");
+    require(near(pal, 200.0f, 0.5f) && near(us, pal, 0.5f) && near(slow, pal, 0.5f), "200 degrees a second on PAL, US and in a slow battle");
+    require(near(turnFor(push(0), 50, 50.0, kTiltPerSecond) * 57.29578f, -100.0f, 0.5f), "100 degrees a second up and down");
     require(near(far1, 700.0f, 0.1f) && near(far2, 700.0f, 0.1f) && near(far3, 700.0f, 0.1f), "the distance stays");
     float x = 0.0f, z = -700.0f;                              // looking along +z the screen's right is +x (measured in a battle)
     turnAround(x, z, 0.0f, 0.0f, turnFor(push(255), 5, 50.0));
