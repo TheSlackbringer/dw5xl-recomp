@@ -72,7 +72,7 @@ void writeView(uint8_t *record, const View &view)
     writeFloat(record + kAt + 8, view.z);
     writeFloat(record + kPitch, view.pitch);
 }
-bool same(const View &a, const View &b) { return std::memcmp(&a, &b, sizeof(View)) == 0; }
+bool samePlace(const View &a, const View &b) { return a.x == b.x && a.y == b.y && a.z == b.z; }
 
 // Runs one of the game's functions with registers of its own; the caller's stay as they are.
 struct GameCall {
@@ -155,9 +155,18 @@ void place(uint8_t *ram, R5900Context *ctx, PS2Runtime *runtime)
     const uint64_t tick = runtime->eeScheduler().currentVSyncTick(), gap = tick - camera.lastTick, fields = gap <= 4 ? gap : 1;
     camera.lastTick = tick;                                            // the first step after a pause or a load is one field
 
-    const bool ours = same(readView(record), camera.shown);            // nothing else moved this camera since our last step
-    if (ours) writeView(record, camera.game);
-    else camera.tilt = 0.0f;
+    // Has nothing else moved this camera since our last step? A heavy hit shakes it: the game knocks the pitch alone, and that
+    // goes on top of its own view as it would without us.
+    const View found = readView(record);
+    const bool ours = samePlace(found, camera.shown);
+    if (ours) {
+        View game = camera.game;
+        if (camera.tilt == 0.0f) game.pitch = found.pitch;             // to the bit
+        else if (found.pitch != camera.shown.pitch) game.pitch += found.pitch - camera.shown.pitch;
+        writeView(record, game);
+    } else {
+        camera.tilt = 0.0f;
+    }
     const bool on = g_rightStick.load(std::memory_order_relaxed);
     const int pad = on ? dw5xl::camera::padOf(ram + kPlayers, cam) : -1;
     if (pad < 0) { camera.held = false; camera.tilt = 0.0f; }

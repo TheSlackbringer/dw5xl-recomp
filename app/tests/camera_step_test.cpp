@@ -61,10 +61,11 @@ void twoHalves(uint32_t function, uint8_t *ram, R5900Context *ctx, PS2Runtime *r
     SET_GPR_U32(ctx, 29, stack + 0x20u);
     ctx->pc = getRegU32(ctx, 31);
 }
+float g_pitchFound = 0.0f;                                             // by the game's placing function
 void place(uint8_t *ram, R5900Context *ctx, PS2Runtime *runtime)
 {
     const uint32_t record = getRegU32(ctx, 4);
-    twoHalves(kPlace, ram, ctx, runtime, [&] { writeFloat(ram, record + 0x34u, 0.0f); }, [&](uint32_t record, uint32_t position, uint32_t) {
+    twoHalves(kPlace, ram, ctx, runtime, [&] { g_pitchFound = readFloat(ram, record + 0x20u); writeFloat(ram, record + 0x34u, 0.0f); }, [&](uint32_t record, uint32_t position, uint32_t) {
         writeFloat(ram, record + 0x34u, readFloat(ram, position + 4) - 140.0f);
         writeFloat(ram, record + 0x20u, -0.192f);
         // The view follows him only when he is more than a little off the picture's middle: 1.1 degrees, measured.
@@ -223,6 +224,25 @@ float leastAbove(float under)
     g_ground = 0.0f;
     return least;
 }
+// The view turned and tilted, the stick let go, then the game shakes the camera as after a heavy hit: 29 steps, the pitch
+// knocked by 1.8 degrees and 0.85 of it each step after (measured). How far direction and tilt are off afterwards, in degrees.
+void afterShake(float &direction, float &tilt)
+{
+    Battle battle;
+    battle.stick(255, 0);
+    for (int i = 0; i < 6; ++i) battle.step(false);
+    battle.stick(127, 127);
+    battle.step(false);
+    const float place = battle.angle(), pitch = readFloat(battle.ram, kRecord + 0x20u);
+    float knock = 0.0314f;
+    for (int i = 0; i < 29; ++i, knock *= -0.85f) {
+        writeFloat(battle.ram, kRecord + 0x20u, readFloat(battle.ram, kRecord + 0x20u) + knock);
+        battle.step(false);
+    }
+    battle.step(false);
+    direction = std::fabs(battle.angle() - place);
+    tilt = std::fabs(readFloat(battle.ram, kRecord + 0x20u) - pitch) * 57.29578f;
+}
 // The degrees turned in ten steps with the stick at `x`. He walks: without a stick the camera trails, as the game's own.
 float turned(uint8_t x, bool ready)
 {
@@ -257,6 +277,22 @@ int main()
     std::fprintf(stderr, "steps that differ with an interrupt due: %d of %d\n", different, int(quiet.size()));
     require(different == 0, "an interrupt that is due changes nothing");
 
+    // The stick never used: what the game's function finds is what the shake left, to the bit.
+    {
+        Battle battle;
+        battle.stick(127, 127);
+        battle.step(false);
+        int changed = 0;
+        float knock = 0.0314f;
+        for (int i = 0; i < 29; ++i, knock *= -0.85f) {
+            const float left = readFloat(battle.ram, kRecord + 0x20u) + knock;
+            writeFloat(battle.ram, kRecord + 0x20u, left);
+            battle.step(false);
+            changed += std::memcmp(&g_pitchFound, &left, 4) != 0;
+        }
+        require(changed == 0, "the stick never used: a shaken pitch reaches the game unchanged");
+    }
+
     const float third = turned(170, true), rest = turned(150, true), full = turned(255, true);
     const float none = turned(255, false), trails = turned(127, false);
     std::fprintf(stderr, "turned in ten steps: %.2f at a third of the way, %.2f near the centre, %.2f fully out; without a pad %.2f, and %.2f with a centred stick\n", third, rest, full,
@@ -273,6 +309,11 @@ int main()
     std::fprintf(stderr, "stick up, least above the ground: %.1f on flat ground, %.1f with a hill behind him\n", flat, hill);
     require(flat > 49.9f && flat < 50.1f, "stick up on flat ground goes down to 50 above it");
     require(hill > 49.9f && hill < 50.1f, "stick up with a hill behind him: never closer than 50 to its ground");
+
+    float direction, tiltOff;
+    afterShake(direction, tiltOff);
+    std::fprintf(stderr, "after a shake of the camera: direction off by %.2f, tilt by %.2f degrees\n", direction, tiltOff);
+    require(direction < 0.01f && tiltOff < 0.01f, "a shaken camera stays where it was turned");
 
     float turn[3], tilt[3];
     const int percents[3] = {50, 100, 200};
