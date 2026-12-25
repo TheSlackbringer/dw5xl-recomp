@@ -41,8 +41,8 @@ inline int savedSpeed()
 inline void saveSpeed(int percent) { ps2x::settings::saveNumber("camera_speed", uint32_t(percent)); }
 
 constexpr float kDegree = 1.0f / 57.29578f;
-constexpr float kDegreesPerSecond = 140.0f;                            // at full stick, sideways, CAMERA SPEED 100% (owner's plays: 120 slow, 160 too fast)
-constexpr float kTiltPerSecond = 70.0f;                                // up and down: a much smaller range
+constexpr float kDegreesPerSecond = 150.0f;                            // at full stick, sideways, CAMERA SPEED 100% (owner's plays: 140 slow, 160 too fast)
+constexpr float kTiltPerSecond = 75.0f;                                // up and down: a much smaller range
 constexpr float kLowest = -8.0f * kDegree, kHighest = 50.0f * kDegree; // how far the view looks up / down on the character
 constexpr float kDeadZone = 0.25f;                                     // a worn stick rests off its centre
 

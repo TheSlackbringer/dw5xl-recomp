@@ -40,8 +40,8 @@ int main()
     second(50, 50.0, 1, pal, far1);
     second(60, 60.0 / 1.001, 1, us, far2);
     second(50, 50.0, 2, slow, far3);                          // a battle that steps every second field
-    require(near(pal, 140.0f, 0.5f) && near(us, pal, 0.5f) && near(slow, pal, 0.5f), "140 degrees a second on PAL, US and in a slow battle");
-    require(near(turnFor(push(0), 50, 50.0, kTiltPerSecond) * 57.29578f, -70.0f, 0.5f), "70 degrees a second up and down");
+    require(near(pal, 150.0f, 0.5f) && near(us, pal, 0.5f) && near(slow, pal, 0.5f), "150 degrees a second on PAL, US and in a slow battle");
+    require(near(turnFor(push(0), 50, 50.0, kTiltPerSecond) * 57.29578f, -75.0f, 0.5f), "75 degrees a second up and down");
     require(near(far1, 700.0f, 0.1f) && near(far2, 700.0f, 0.1f) && near(far3, 700.0f, 0.1f), "the distance stays");
     float x = 0.0f, z = -700.0f;                              // looking along +z the screen's right is +x (measured in a battle)
     turnAround(x, z, 0.0f, 0.0f, turnFor(push(255), 5, 50.0));

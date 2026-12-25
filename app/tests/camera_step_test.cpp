@@ -281,7 +281,7 @@ int main()
     const float fields = 5.0f / float(palUs(50.0, 60.0 / 1.001));
     for (int i = 0; i < 3; ++i) {
         const float part = float(percents[i]) / 100.0f * fields;
-        require(std::fabs(turn[i] - 140.0f * part) < 0.5f && std::fabs(tilt[i] - 70.0f * part) < 0.2f, "camera speed sets the turn and the tilt");
+        require(std::fabs(turn[i] - 150.0f * part) < 0.5f && std::fabs(tilt[i] - 75.0f * part) < 0.2f, "camera speed sets the turn and the tilt");
     }
 
     std::filesystem::remove_all(folder);
