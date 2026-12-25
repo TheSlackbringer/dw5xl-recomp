@@ -74,9 +74,11 @@ void place(uint8_t *ram, R5900Context *ctx, PS2Runtime *runtime)
         std::memcpy(ram + record + 0x70u, ram + position, 12);
     });
 }
+// As the game's: only a ground below the point that asks is found (y grows downwards), otherwise 0.
+float g_ground = 0.0f;
 void ground(uint8_t *ram, R5900Context *ctx, PS2Runtime *runtime)
 {
-    twoHalves(kGround, ram, ctx, runtime, [&] { ctx->f[0] = 44918.53f; }, [&](uint32_t, uint32_t, uint32_t) { ctx->f[0] = 0.0f; });
+    twoHalves(kGround, ram, ctx, runtime, [&] { ctx->f[0] = 44918.53f; }, [&](uint32_t point, uint32_t, uint32_t) { ctx->f[0] = readFloat(ram, point + 4) < g_ground ? g_ground : 0.0f; });
 }
 void ray(uint8_t *ram, R5900Context *ctx, PS2Runtime *runtime)
 {
@@ -204,6 +206,23 @@ void withSpeed(int percent, float &turn, float &tilt)
     tilt = std::fabs(readFloat(battle.ram, kRecord + 0x20u) - pitch) * 57.29578f;
     dw5xl::camera::setSpeed(dw5xl::camera::kSpeedDefault);
 }
+// The stick held up, with the ground behind him this far under the point he is followed by: the camera's least height above
+// it. Far from height 0, as in the game: there 0 is what the ground function says when it finds none.
+float leastAbove(float under)
+{
+    Battle battle;
+    const float height = -5000.0f + under;
+    writeFloat(battle.ram, kPosition + 4u, -5000.0f);
+    g_ground = height;
+    float least = 1e9f;
+    for (int i = 0; i < 40; ++i) {
+        battle.stick(127, 0);
+        battle.step(false);
+        least = std::min(least, height - readFloat(battle.ram, kRecord + 0x34u));
+    }
+    g_ground = 0.0f;
+    return least;
+}
 // The degrees turned in ten steps with the stick at `x`. He walks: without a stick the camera trails, as the game's own.
 float turned(uint8_t x, bool ready)
 {
@@ -249,6 +268,11 @@ int main()
     const float behind = viewBehindPlace();
     std::fprintf(stderr, "the view against the camera's place when the stick flips: at most %.2f degrees apart in a step\n", behind);
     require(behind < 0.05f, "the view turns with the stick at once, also when it flips");
+
+    const float flat = leastAbove(100.0f), hill = leastAbove(60.0f);   // the point he is followed by is 100 above his ground
+    std::fprintf(stderr, "stick up, least above the ground: %.1f on flat ground, %.1f with a hill behind him\n", flat, hill);
+    require(flat > 49.9f && flat < 50.1f, "stick up on flat ground goes down to 50 above it");
+    require(hill > 49.9f && hill < 50.1f, "stick up with a hill behind him: never closer than 50 to its ground");
 
     float turn[3], tilt[3];
     const int percents[3] = {50, 100, 200};

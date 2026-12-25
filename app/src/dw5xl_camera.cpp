@@ -103,7 +103,9 @@ View showTilted(uint8_t *ram, const R5900Context *ctx, PS2Runtime *runtime, uint
     View view = dw5xl::camera::tilted(game, centreX, centreZ, tilt);
     const float head = game.y - std::hypot(game.x - centreX, game.z - centreZ) * std::tan(game.pitch) - kHead;
     GameCall call(ram, ctx, runtime);
-    call.point(0, view.x, view.y, view.z);
+    // The game finds only a ground below the point that asks. On a slope the tilted place can already be inside it, so the
+    // height of the game's own camera asks, which is above it.
+    call.point(0, view.x, std::min(view.y, game.y), view.z);
     call.run(kGround, call.room);
     view.y = std::min(view.y, call.ctx.f[0] - kAboveGround);
     call.point(0, centreX, head, centreZ);
