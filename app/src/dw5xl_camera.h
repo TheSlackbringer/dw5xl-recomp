@@ -27,8 +27,8 @@ inline bool savedAutoCenter()
 inline void saveAutoCenter(bool on) { ps2x::settings::saveText("auto_center_camera", on ? "on" : "off"); }
 
 constexpr float kDegree = 1.0f / 57.29578f;
-constexpr float kDegreesPerSecond = 200.0f;                            // at full stick, sideways (owner, 2026-12-25; 120 was slow)
-constexpr float kTiltPerSecond = 100.0f;                               // up and down: a much smaller range
+constexpr float kDegreesPerSecond = 160.0f;                            // at full stick, sideways (owner's play: 120 slow, 200 too fast)
+constexpr float kTiltPerSecond = 80.0f;                                // up and down: a much smaller range
 constexpr float kLowest = -8.0f * kDegree, kHighest = 50.0f * kDegree; // how far the view looks up / down on the character
 constexpr float kDeadZone = 0.25f;                                     // a worn stick rests off its centre
 

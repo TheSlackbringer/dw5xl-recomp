@@ -3,7 +3,7 @@
 // One function of the game places the battle camera, one call per player and battle step. It keeps the camera's place in
 // a record and moves it along with the character. We work around that call and leave distance, height, walls and the
 // direction the left stick walks in to the game:
-//   before it   the stick turns the camera's place around the character. Once the stick was used, the place also comes
+//   before it   the stick turns the camera's place and view around the character. Once the stick was used, the place also comes
 //               along with him in the same direction (AUTO-CENTER CAMERA off). The game would let it trail behind, which
 //               swings the view; and it turns the view by itself when he leaves the middle of the picture or in some moves.
 //   after it    the tilt is laid over the finished view, and taken off again before the next step, so the game never
@@ -42,7 +42,7 @@ constexpr uint32_t kPads = palUs(0x0036B280u, 0x00369980u);            // 0x1C0 
 constexpr uint32_t kSticks = 0x122u, kPadReady = 0x148u;
 constexpr uint32_t kPlayers = palUs(0x004F4D40u, 0x004F3440u);         // the two player records (dw5xl_camera.h)
 // In a camera's record: its up vector, direction, angles (x: pitch, y: yaw), place, and the character's last position.
-constexpr uint32_t kUp = 0x00u, kDirection = 0x10u, kPitch = 0x20u, kAt = 0x30u, kLastPosition = 0x70u;
+constexpr uint32_t kUp = 0x00u, kDirection = 0x10u, kPitch = 0x20u, kYaw = 0x24u, kAt = 0x30u, kLastPosition = 0x70u;
 constexpr int kCameras = 6;
 constexpr double kFieldsPerSecond = palUs(50.0, 60.0 / 1.001);
 constexpr float kHeightFields = palUs(25.0f, 30.0f);                    // over which the game eases the camera's height
@@ -174,7 +174,13 @@ void place(uint8_t *ram, R5900Context *ctx, PS2Runtime *runtime)
         writeFloat(record + kLastPosition + 8, at[2]);
         SET_GPR_U32(ctx, 7, 0);
     }
-    if (push != 0.0f) dw5xl::camera::turnAround(x, z, at[0], at[2], dw5xl::camera::turnFor(push, fields, kFieldsPerSecond));
+    if (push != 0.0f) {
+        // The view turns with the place. The game lets him slide about a degree off the picture's middle before the view
+        // follows: with the place alone every flip of the stick was a standstill and then a snap.
+        const float turn = dw5xl::camera::turnFor(push, fields, kFieldsPerSecond);
+        dw5xl::camera::turnAround(x, z, at[0], at[2], turn);
+        writeFloat(record + kYaw, std::remainder(readFloat(record + kYaw) + turn, 6.2831853f));
+    }
     if (camera.held || push != 0.0f) {
         writeFloat(record + kAt, x);
         writeFloat(record + kAt + 8, z);

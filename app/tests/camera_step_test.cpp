@@ -9,6 +9,7 @@
 #include "ps2_runtime_macros.h"
 #include "runtime/ee_scheduler.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -65,6 +66,10 @@ void place(uint8_t *ram, R5900Context *ctx, PS2Runtime *runtime)
     twoHalves(kPlace, ram, ctx, runtime, [&] { writeFloat(ram, record + 0x34u, 0.0f); }, [&](uint32_t record, uint32_t position, uint32_t) {
         writeFloat(ram, record + 0x34u, readFloat(ram, position + 4) - 140.0f);
         writeFloat(ram, record + 0x20u, -0.192f);
+        // The view follows him only when he is more than a little off the picture's middle: 1.1 degrees, measured.
+        const float to = std::atan2(readFloat(ram, position) - readFloat(ram, record + 0x30u), readFloat(ram, position + 8) - readFloat(ram, record + 0x38u));
+        const float off = std::remainder(readFloat(ram, record + 0x24u) - to, 6.2831853f);
+        writeFloat(ram, record + 0x24u, std::remainder(to + std::clamp(off, -0.0192f, 0.0192f), 6.2831853f));
         std::memcpy(ram + record + 0x70u, ram + position, 12);
     });
 }
@@ -150,6 +155,7 @@ struct Battle {
         return bytes;
     }
     float angle() const { return std::atan2(readFloat(ram, kRecord + 0x30u) - readFloat(ram, kPosition), -(readFloat(ram, kRecord + 0x38u))) * 57.29578f; }
+    float yaw() const { return readFloat(ram, kRecord + 0x24u) * 57.29578f; }
     float away() const { return std::hypot(readFloat(ram, kRecord + 0x30u) - readFloat(ram, kPosition), readFloat(ram, kRecord + 0x38u)); }
 };
 
@@ -166,6 +172,23 @@ std::vector<std::vector<uint8_t>> walk(bool interrupted, float &farthest)
         farthest = std::max(farthest, battle.away());
     }
     return views;
+}
+// The stick flipped from right to left and back: the largest difference in a step between the turn of the camera's place
+// around him and the turn of the view, in degrees.
+float viewBehindPlace()
+{
+    Battle battle;
+    battle.stick(127, 200);
+    battle.step(false);
+    float worst = 0.0f;
+    for (int i = 0; i < 40; ++i) {
+        const float place = battle.angle(), view = battle.yaw();
+        battle.stick(i / 10 % 2 ? 0 : 255, 127);
+        battle.step(false);
+        // angle() grows to the left, the game's own angle to the right.
+        worst = std::max(worst, std::fabs(std::remainder((battle.angle() - place) + (battle.yaw() - view), 360.0f)));
+    }
+    return worst;
 }
 // The degrees turned in ten steps with the stick at `x`. He walks: without a stick the camera trails, as the game's own.
 float turned(uint8_t x, bool ready)
@@ -208,6 +231,10 @@ int main()
     require(third > 0.1f && third < full * 0.2f, "a stick a third of the way out turns slowly (the game's own dead zone is half of it)");
     require(rest < 0.01f, "a worn stick near the centre does nothing");
     require(std::fabs(none - trails) < 0.01f, "without a pad an old stick value does nothing");
+
+    const float behind = viewBehindPlace();
+    std::fprintf(stderr, "the view against the camera's place when the stick flips: at most %.2f degrees apart in a step\n", behind);
+    require(behind < 0.05f, "the view turns with the stick at once, also when it flips");
 
     std::filesystem::remove_all(folder);
     if (!failures) std::puts("camera steps: PASS");
