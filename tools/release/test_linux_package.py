@@ -2,6 +2,7 @@
 import configparser
 import fnmatch
 from pathlib import Path
+import re
 import tempfile
 import unittest
 
@@ -34,6 +35,17 @@ class LinuxContentTest(unittest.TestCase):
                 with self.assertRaises(SystemExit):
                     make_release.scan(self.stage)
                 path.unlink()
+
+
+class LinuxBuildListTest(unittest.TestCase):
+    def test_every_setup_test_that_the_package_script_runs_is_built_by_it(self):
+        """build_linux.sh runs all CTests named setup_* but builds only the programs it names (issue 056)."""
+        repo = Path(__file__).resolve().parents[2]
+        programs = set(re.findall(r'add_test\(NAME setup_\w+ COMMAND (\w+)', (repo / 'app/CMakeLists.txt').read_text(encoding='utf-8')))
+        script = (repo / 'tools/release/build_linux.sh').read_text(encoding='utf-8')
+        self.assertIn('-R "^setup_"', script)
+        self.assertGreater(len(programs), 5)
+        self.assertEqual(set(), programs - set(re.findall(r'\bdw5xl_setup_\w+', script)))
 
 
 class LinuxNamesTest(unittest.TestCase):
