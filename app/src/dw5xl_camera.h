@@ -12,6 +12,8 @@ bool rightStick();                      // the setting; on unless dw5xl.ini says
 void setRightStick(bool on);            // applied and saved
 bool autoCenter();                      // the setting; off unless dw5xl.ini says "auto_center_camera=on"
 void setAutoCenter(bool on);            // applied and saved
+int speed();                            // the setting: percent of the speeds below, 50..200 in steps of 10
+void setSpeed(int percent);             // applied and saved
 
 inline bool savedRightStick()
 {
@@ -26,9 +28,21 @@ inline bool savedAutoCenter()
 }
 inline void saveAutoCenter(bool on) { ps2x::settings::saveText("auto_center_camera", on ? "on" : "off"); }
 
+// In dw5xl.ini: "camera_speed". A missing key or a value the menu cannot show gives the default.
+constexpr int kSpeedLowest = 50, kSpeedHighest = 200, kSpeedStep = 10, kSpeedDefault = 100;
+inline int savedSpeed()
+{
+    std::string text;
+    if (!ps2x::settings::loadText("camera_speed", text)) return kSpeedDefault;
+    for (int percent = kSpeedLowest; percent <= kSpeedHighest; percent += kSpeedStep)
+        if (text == std::to_string(percent)) return percent;
+    return kSpeedDefault;
+}
+inline void saveSpeed(int percent) { ps2x::settings::saveNumber("camera_speed", uint32_t(percent)); }
+
 constexpr float kDegree = 1.0f / 57.29578f;
-constexpr float kDegreesPerSecond = 160.0f;                            // at full stick, sideways (owner's play: 120 slow, 200 too fast)
-constexpr float kTiltPerSecond = 80.0f;                                // up and down: a much smaller range
+constexpr float kDegreesPerSecond = 140.0f;                            // at full stick, sideways, CAMERA SPEED 100% (owner's plays: 120 slow, 160 too fast)
+constexpr float kTiltPerSecond = 70.0f;                                // up and down: a much smaller range
 constexpr float kLowest = -8.0f * kDegree, kHighest = 50.0f * kDegree; // how far the view looks up / down on the character
 constexpr float kDeadZone = 0.25f;                                     // a worn stick rests off its centre
 

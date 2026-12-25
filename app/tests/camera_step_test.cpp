@@ -3,6 +3,7 @@
 // Translated game code stops wherever it is when the scheduler has something due, and is gone on with later. Called from
 // our own code it then comes back half done, with leftovers in the result registers: in the owner's play of 2026-12-25 the
 // camera flew 44000 away for a picture. Here such an interrupt is due all the time, and every step must come out the same.
+#include "dw5xl_camera.h"
 #include "dw5xl_release.h"
 #include "game_overrides.h"
 #include "ps2_runtime.h"
@@ -190,6 +191,19 @@ float viewBehindPlace()
     }
     return worst;
 }
+// The degrees turned and tilted in five steps at full stick, with CAMERA SPEED at `percent`.
+void withSpeed(int percent, float &turn, float &tilt)
+{
+    Battle battle;
+    dw5xl::camera::setSpeed(percent);
+    battle.stick(127, 127);
+    battle.step(false);
+    const float place = battle.angle(), pitch = readFloat(battle.ram, kRecord + 0x20u);
+    for (int i = 0; i < 5; ++i) { battle.stick(255, 255); battle.step(false); }
+    turn = std::fabs(battle.angle() - place);
+    tilt = std::fabs(readFloat(battle.ram, kRecord + 0x20u) - pitch) * 57.29578f;
+    dw5xl::camera::setSpeed(dw5xl::camera::kSpeedDefault);
+}
 // The degrees turned in ten steps with the stick at `x`. He walks: without a stick the camera trails, as the game's own.
 float turned(uint8_t x, bool ready)
 {
@@ -235,6 +249,16 @@ int main()
     const float behind = viewBehindPlace();
     std::fprintf(stderr, "the view against the camera's place when the stick flips: at most %.2f degrees apart in a step\n", behind);
     require(behind < 0.05f, "the view turns with the stick at once, also when it flips");
+
+    float turn[3], tilt[3];
+    const int percents[3] = {50, 100, 200};
+    for (int i = 0; i < 3; ++i) withSpeed(percents[i], turn[i], tilt[i]);
+    std::fprintf(stderr, "camera speed 50, 100, 200 %%: turned %.2f, %.2f, %.2f and tilted %.2f, %.2f, %.2f degrees in five steps\n", turn[0], turn[1], turn[2], tilt[0], tilt[1], tilt[2]);
+    const float fields = 5.0f / float(palUs(50.0, 60.0 / 1.001));
+    for (int i = 0; i < 3; ++i) {
+        const float part = float(percents[i]) / 100.0f * fields;
+        require(std::fabs(turn[i] - 140.0f * part) < 0.5f && std::fabs(tilt[i] - 70.0f * part) < 0.2f, "camera speed sets the turn and the tilt");
+    }
 
     std::filesystem::remove_all(folder);
     if (!failures) std::puts("camera steps: PASS");

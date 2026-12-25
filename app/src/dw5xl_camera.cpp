@@ -51,6 +51,7 @@ constexpr float kHead = 100.0f;                                        // above 
 
 PS2Runtime::RecompiledFunction originalPlace = nullptr, originalCentre = nullptr;
 std::atomic<bool> g_rightStick{true}, g_autoCenter{false};
+std::atomic<int> g_speed{dw5xl::camera::kSpeedDefault};               // percent
 bool g_trace = false;                                                  // DW5XL-DEBUG PS2X_CAMERA_TRACE=1
 
 struct Camera {
@@ -163,6 +164,7 @@ void place(uint8_t *ram, R5900Context *ctx, PS2Runtime *runtime)
     const float push = ready ? dw5xl::camera::push(stick[0]) : 0.0f, lift = ready ? dw5xl::camera::push(stick[1]) : 0.0f;
 
     const bool centres = g_autoCenter.load(std::memory_order_relaxed);
+    const float speed = float(g_speed.load(std::memory_order_relaxed)) / 100.0f;
     const float stepX = at[0] - readFloat(record + kLastPosition), stepZ = at[2] - readFloat(record + kLastPosition + 8);
     if (push != 0.0f || lift != 0.0f) camera.held = true;
     if (centres) camera.held = false;
@@ -177,7 +179,7 @@ void place(uint8_t *ram, R5900Context *ctx, PS2Runtime *runtime)
     if (push != 0.0f) {
         // The view turns with the place. The game lets him slide about a degree off the picture's middle before the view
         // follows: with the place alone every flip of the stick was a standstill and then a snap.
-        const float turn = dw5xl::camera::turnFor(push, fields, kFieldsPerSecond);
+        const float turn = dw5xl::camera::turnFor(push, fields, kFieldsPerSecond, dw5xl::camera::kDegreesPerSecond * speed);
         dw5xl::camera::turnAround(x, z, at[0], at[2], turn);
         writeFloat(record + kYaw, std::remainder(readFloat(record + kYaw) + turn, 6.2831853f));
     }
@@ -190,7 +192,7 @@ void place(uint8_t *ram, R5900Context *ctx, PS2Runtime *runtime)
 
     camera.game = readView(record);
     // Stick up looks up: the camera goes down. AUTO-CENTER takes the tilt back as he runs, about as slowly as the game's own height.
-    camera.tilt += dw5xl::camera::turnFor(lift, fields, kFieldsPerSecond, dw5xl::camera::kTiltPerSecond);
+    camera.tilt += dw5xl::camera::turnFor(lift, fields, kFieldsPerSecond, dw5xl::camera::kTiltPerSecond * speed);
     if (centres && lift == 0.0f && std::hypot(stepX, stepZ) > 2.0f) {
         camera.tilt *= std::pow(1.0f - 1.0f / kHeightFields, float(fields));
         if (std::fabs(camera.tilt) < 0.001f) camera.tilt = 0.0f;
@@ -226,6 +228,7 @@ void install(PS2Runtime &runtime)
     runtime.replaceFunction(kCentre, &centre);
     g_rightStick.store(dw5xl::camera::savedRightStick());
     g_autoCenter.store(dw5xl::camera::savedAutoCenter());
+    g_speed.store(dw5xl::camera::savedSpeed());
     g_trace = std::getenv("PS2X_CAMERA_TRACE") != nullptr;
 }
 } // namespace
@@ -242,6 +245,12 @@ void setAutoCenter(bool on)
 {
     g_autoCenter.store(on);
     saveAutoCenter(on);
+}
+int speed() { return g_speed.load(); }
+void setSpeed(int percent)
+{
+    g_speed.store(percent);
+    saveSpeed(percent);
 }
 } // namespace dw5xl::camera
 
