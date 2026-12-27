@@ -12,6 +12,7 @@
 #include "codegen.h"
 #include "disc_wait.h"
 #include "install_state.h"
+#include "kept_logs.h"
 #include "ps2_debug_panel.h"
 #include "wizard_ui.h"
 #include "dw5xl_pc_settings.h"
@@ -53,6 +54,7 @@ void logToFile(const fs::path &dataDir)
     std::error_code ec;
     fs::create_directories(dataDir / "logs", ec);
     const fs::path log = dataDir / "logs" / "game.log";
+    keepOldLogs(log); // issue 074: the last sessions' logs stay, a crashed one among them
     std::fprintf(stderr, "[install] log: %s\n", utf8(log).c_str());
     std::fflush(stderr);
     if (std::FILE *f = std::freopen(log.string().c_str(), "w", stderr))
