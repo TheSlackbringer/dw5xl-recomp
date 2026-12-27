@@ -1,0 +1,40 @@
+Granite: prepare for descriptor buffers only when they are used
+
+A card can have VK_EXT_descriptor_buffer without combinedImageSamplerDescriptorSingleArray (Intel Arc on Windows,
+drivers 101.9150 and 101.9261). Granite then uses plain descriptor sets (supports_descriptor_buffer is false), but two
+places asked whether the card has the feature instead:
+- DescriptorBufferAllocator::create_image_view had the driver write a descriptor into a pool that is only set up when
+  descriptor buffers are used, i.e. into memory of size zero;
+- PipelineLayout::init_legacy left out the update templates that plain descriptor sets need, and the first draw handed
+  the driver a null template.
+The game crashed at the start (DW5XL issue 071, GitHub #13).
+
+This is upstream Granite 61a65bfbb ("Prefer `supports_descriptor_buffer` over feature check", 2026-10-12), unchanged.
+It can go when the pinned revision contains it.
+
+Applies on top of 0001 to 0007.
+
+diff --git a/Granite/vulkan/memory_allocator.cpp b/Granite/vulkan/memory_allocator.cpp
+--- a/Granite/vulkan/memory_allocator.cpp
++++ b/Granite/vulkan/memory_allocator.cpp
+@@ -1421,7 +1421,7 @@
+ 			copy_storage_image(resource_heap.mapped + view.input_attachment_feedback.heap_index * desc_size, view.input_attachment_feedback.ptr);
+ 		}
+ 	}
+-	else if (device->get_device_features().descriptor_buffer_features.descriptorBuffer &&
++	else if (device->get_device_features().supports_descriptor_buffer &&
+ 	         need_image_view_object)
+ 	{
+ 		VkDescriptorImageInfo image_info = {};
+diff --git a/Granite/vulkan/shader.cpp b/Granite/vulkan/shader.cpp
+--- a/Granite/vulkan/shader.cpp
++++ b/Granite/vulkan/shader.cpp
+@@ -528,7 +528,7 @@
+ 	device->register_pipeline_layout(pipe_layout, get_hash(), info);
+ #endif
+ 
+-	if (!device->get_device_features().descriptor_buffer_features.descriptorBuffer)
++	if (!device->get_device_features().supports_descriptor_buffer)
+ 		create_update_templates();
+ }
+ 

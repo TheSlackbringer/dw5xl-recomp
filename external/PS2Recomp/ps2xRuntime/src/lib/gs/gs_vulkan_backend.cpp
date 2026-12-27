@@ -2,6 +2,7 @@
 #include "runtime/anti_aliasing.h"
 #include "runtime/gs/gs_vulkan_backend.h"
 #include "gs_vulkan_scanout.h"
+#include "gs_descriptor_fallback.h"
 #include "runtime/gs/gs_cpu_backend.h"
 #include "runtime/gs/ps2_gs_memory.h"
 #include "runtime/state_archive.h"
@@ -121,11 +122,21 @@ struct GSVulkanBackend::Impl
         if (!Vulkan::Context::init_loader(nullptr))
             throw std::runtime_error("Vulkan loader is unavailable");
         context.set_num_thread_indices(1);
+        // DW5XL-DEBUG (issue 071): PS2X_GS_DESCRIPTORS=fallback draws the way an Intel Arc on Windows has to.
+        const char *descriptors = std::getenv("PS2X_GS_DESCRIPTORS");
+        const bool descriptorFallback = descriptors && std::strcmp(descriptors, "fallback") == 0;
         if (!context.init_instance_and_device(nullptr, 0, nullptr, 0,
+            descriptorFallback ? GSDescriptorFallback::creationFlags :
             Vulkan::CONTEXT_CREATION_ENABLE_PUSH_DESCRIPTOR_BIT |
             Vulkan::CONTEXT_CREATION_ENABLE_DESCRIPTOR_HEAP_BIT |
             Vulkan::CONTEXT_CREATION_ENABLE_DESCRIPTOR_BUFFER_BIT))
             throw std::runtime_error("Vulkan device creation failed");
+        if (descriptorFallback)
+        {
+            if (!GSDescriptorFallback::apply(context))
+                throw std::runtime_error("PS2X_GS_DESCRIPTORS=fallback needs a card with VK_EXT_descriptor_buffer");
+            std::fprintf(stderr, "[gs:vulkan] descriptors: fallback (PS2X_GS_DESCRIPTORS)\n");
+        }
         device.set_context(context);
         // Keep enough Granite PerFrame contexts that a multi-flush field + 3-slot
         // async readback ring never wraps and blocks inside per_frame->begin() while
