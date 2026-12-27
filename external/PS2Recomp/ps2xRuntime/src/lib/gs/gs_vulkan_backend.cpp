@@ -3,6 +3,7 @@
 #include "runtime/gs/gs_vulkan_backend.h"
 #include "gs_vulkan_scanout.h"
 #include "gs_descriptor_fallback.h"
+#include "gs_descriptor_report.h"
 #include "runtime/gs/gs_cpu_backend.h"
 #include "runtime/gs/ps2_gs_memory.h"
 #include "runtime/state_archive.h"
@@ -131,12 +132,12 @@ struct GSVulkanBackend::Impl
             Vulkan::CONTEXT_CREATION_ENABLE_DESCRIPTOR_HEAP_BIT |
             Vulkan::CONTEXT_CREATION_ENABLE_DESCRIPTOR_BUFFER_BIT))
             throw std::runtime_error("Vulkan device creation failed");
-        if (descriptorFallback)
-        {
-            if (!GSDescriptorFallback::apply(context))
-                throw std::runtime_error("PS2X_GS_DESCRIPTORS=fallback needs a card with VK_EXT_descriptor_buffer");
-            std::fprintf(stderr, "[gs:vulkan] descriptors: fallback (PS2X_GS_DESCRIPTORS)\n");
-        }
+        if (descriptorFallback && !GSDescriptorFallback::apply(context))
+            throw std::runtime_error("PS2X_GS_DESCRIPTORS=fallback needs a card with VK_EXT_descriptor_buffer");
+        // Before the card is first used: a crash in the driver (071) must leave this line in the log.
+        std::fprintf(stderr, "[gs:vulkan] using %s, descriptors: %s%s\n", context.get_gpu_props().deviceName,
+            GSDescriptorReport::describe(context.get_enabled_device_features()),
+            descriptorFallback ? " [PS2X_GS_DESCRIPTORS=fallback]" : "");
         device.set_context(context);
         // Keep enough Granite PerFrame contexts that a multi-flush field + 3-slot
         // async readback ring never wraps and blocks inside per_frame->begin() while
