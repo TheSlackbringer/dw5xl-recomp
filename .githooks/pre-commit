@@ -28,7 +28,7 @@ if git diff --cached --name-only | grep -q '^vendor/parallel-gs-patches/'; then
     tmp=$(mktemp -d)
     trap 'rm -rf -- "$tmp"' EXIT
     pgs_git -C "$pgs_repo" archive "$pgs_rev" | tar -x -C "$tmp"
-    # A patch may reach into the Granite submodule (0008, issue 071). An archive of paraLLEl-GS has no file
+    # A patch may reach into the Granite submodule (as 0008 of issue 071 did). An archive of paraLLEl-GS has no file
     # of it, so Granite's files at the revision the pinned paraLLEl-GS names are put under Granite/, as a checkout
     # with the submodule has them. Only asked for when a staged patch of the series touches Granite.
     touches_granite=no

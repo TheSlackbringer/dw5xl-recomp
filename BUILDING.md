@@ -43,7 +43,7 @@ The wrapper currently expects the pinned paraLLEl-GS revision below and its requ
 
 ```sh
 git clone https://github.com/Arntzen-Software/parallel-gs.git app/deps/parallel-gs
-git -C app/deps/parallel-gs checkout cc6184af7e0c03da603045ca371ffa5dae9b0655
+git -C app/deps/parallel-gs checkout e687f142dfdbe5ce43539528a45496023f74fa2d
 git -C app/deps/parallel-gs submodule update --init Granite
 git -C app/deps/parallel-gs/Granite submodule update --init \
   third_party/volk third_party/khronos/vulkan-headers

@@ -17,7 +17,7 @@ permissions:
   contents: read
 
 env:
-  PARALLEL_GS_REV: cc6184af7e0c03da603045ca371ffa5dae9b0655 # README, "pinned paraLLEl-GS"
+  PARALLEL_GS_REV: e687f142dfdbe5ce43539528a45496023f74fa2d # README, "pinned paraLLEl-GS"
   # Issue 027 M11: the Windows release inputs are pinned (size, SHA-256) in tools/release/windows-tools.json and held
   # by the Windows builder image (llvm-mingw unpacked in /opt, the rest in /inputs); the release jobs download nothing.
   LLVM_MINGW: llvm-mingw-20261006-ucrt-ubuntu-22.04-x86_64

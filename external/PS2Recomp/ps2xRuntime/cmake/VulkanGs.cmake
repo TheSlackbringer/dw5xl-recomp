@@ -3,7 +3,7 @@ option(PS2X_ENABLE_VULKAN_GS "Build the Vulkan compute GS renderer" OFF)
 set(PS2X_PARALLEL_GS_SOURCE_DIR "" CACHE PATH "Pinned paraLLEl-GS checkout with minimal submodules")
 if(PS2X_ENABLE_VULKAN_GS)
     if(NOT EXISTS "${PS2X_PARALLEL_GS_SOURCE_DIR}/gs/gs_interface.cpp")
-        message(FATAL_ERROR "Set PS2X_PARALLEL_GS_SOURCE_DIR to paraLLEl-GS cc6184af7e0c03da603045ca371ffa5dae9b0655 with Granite, volk and Vulkan-Headers initialized")
+        message(FATAL_ERROR "Set PS2X_PARALLEL_GS_SOURCE_DIR to paraLLEl-GS e687f142dfdbe5ce43539528a45496023f74fa2d with Granite, volk and Vulkan-Headers initialized")
     endif()
     # DW5XL: the scanout output-scale / native SSAA resolve patch must be applied.
     file(READ "${PS2X_PARALLEL_GS_SOURCE_DIR}/gs/gs_interface.hpp" PS2X_PARALLEL_GS_INTERFACE)
@@ -21,13 +21,16 @@ if(PS2X_ENABLE_VULKAN_GS)
     # DW5XL: and 1:1 copies on the pixel grid (issue 068).
     file(READ "${PS2X_PARALLEL_GS_SOURCE_DIR}/gs/gs_interface.cpp" PS2X_PARALLEL_GS_SOURCE)
     string(FIND "${PS2X_PARALLEL_GS_SOURCE}" "bool sample_copy" PS2X_PARALLEL_GS_COPY_PATCHED)
-    # DW5XL: and descriptor buffers prepared only where they are used (issue 071, in the Granite submodule).
-    file(READ "${PS2X_PARALLEL_GS_SOURCE_DIR}/Granite/vulkan/shader.cpp" PS2X_GRANITE_SHADER)
-    string(FIND "${PS2X_GRANITE_SHADER}" "if (!device->get_device_features().supports_descriptor_buffer)" PS2X_PARALLEL_GS_DESCRIPTOR_PATCHED)
+    # DW5XL: and Granite at the revision that belongs to the one named above (issue 072). It has the authors' own fix for
+    # cards with an unusable descriptor buffer (issue 071); this name came with that revision.
+    file(READ "${PS2X_PARALLEL_GS_SOURCE_DIR}/Granite/vulkan/context.hpp" PS2X_GRANITE_CONTEXT)
+    string(FIND "${PS2X_GRANITE_CONTEXT}" "position_fetch_features" PS2X_GRANITE_PINNED)
+    if(PS2X_GRANITE_PINNED EQUAL -1)
+        message(FATAL_ERROR "paraLLEl-GS checkout is older than the pinned revision; BUILDING.md says how to get it (with its Granite submodule)")
+    endif()
     if(PS2X_PARALLEL_GS_PATCHED EQUAL -1 OR PS2X_PARALLEL_GS_SPRITE_PATCHED EQUAL -1 OR
        PS2X_PARALLEL_GS_FIELDS_PATCHED EQUAL -1 OR PS2X_PARALLEL_GS_CLAMP_PATCHED EQUAL -1 OR
-       PS2X_PARALLEL_GS_SMOOTH_PATCHED EQUAL -1 OR PS2X_PARALLEL_GS_COPY_PATCHED EQUAL -1 OR
-       PS2X_PARALLEL_GS_DESCRIPTOR_PATCHED EQUAL -1)
+       PS2X_PARALLEL_GS_SMOOTH_PATCHED EQUAL -1 OR PS2X_PARALLEL_GS_COPY_PATCHED EQUAL -1)
         message(FATAL_ERROR "paraLLEl-GS checkout lacks vendor/parallel-gs-patches; apply them with: git -C <checkout> apply <repo>/vendor/parallel-gs-patches/*.patch")
     endif()
     set(PARALLEL_GS_STANDALONE ON CACHE BOOL "" FORCE)
