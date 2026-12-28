@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "runtime/anti_aliasing.h"
+#include "runtime/render_grid.h"
 #include "runtime/gs/gs_vulkan_backend.h"
 #include "gs_vulkan_scanout.h"
 #include "gs_descriptor_fallback.h"
@@ -79,14 +80,18 @@ struct GSVulkanBackend::Impl
     }
     // 2x output reads a 2x2 sample grid, 4x output a 4x4 grid. 1x reads the 2x2 grid too: interlaced frame-mode
     // fields come out at native width and full height (issue 009 v4, paraLLEl-GS patch 0004).
-    static uint32_t minSamplesFor(uint32_t scale) { return ps2x::aa::samplesForScale(scale); }
+    static uint32_t minSamplesFor(uint32_t scale) { return ps2x::grid::forScale(scale).samples; }
+    // Issue 055, a trial: 8 lines per PS2 line (4 x 8 samples), only with PS2X_GS_SCALE=8 at the start, which takes the
+    // memory for it. The most samples stay 16 for everything else.
+    bool trial8 = false;
     uint32_t supportedScale(uint32_t scale) const
     {
-        if (scale == 4u && maxAASamples() >= 16u) return 4u;
-        return scale >= 2u ? 2u : 1u;
+        const uint32_t group = trial8 && device.supports_subgroup_size_log2(true, 5, 6) ? 32u : maxAASamples();
+        return ps2x::grid::supportedScale(scale, ps2x::grid::mostSamples(group));
     }
     uint32_t effectiveSamples(uint32_t scale) const
     {
+        if (scale == 8u) return minSamplesFor(scale);
         return std::min(requestedSamples * minSamplesFor(scale), maxAASamples());
     }
     void flushIfDirty()
@@ -153,6 +158,7 @@ struct GSVulkanBackend::Impl
             if (requested == 1 || requested == 2 || requested == 4 || requested == 8 || requested == 16)
                 requestedSamples = requested;
         }
+        trial8 = scaleEnv && std::strcmp(scaleEnv, "8") == 0;
         const uint32_t outputScale = supportedScale(scaleEnv ? std::strtoul(scaleEnv, nullptr, 10) : 1u);
         currentScale.store(outputScale, std::memory_order_relaxed);
         const uint32_t samples = effectiveSamples(outputScale);

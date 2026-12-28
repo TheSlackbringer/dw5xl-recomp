@@ -249,7 +249,7 @@ void presentVulkanGs(ParallelGS::GSInterface &gs, Vulkan::Device &device,
     info.high_resolution_scanout = true;
     info.high_resolution_vertical_only = outputScale < 2;
     info.high_resolution_vertical_only_average_x = antiAliased;
-    info.high_resolution_scale_log2 = outputScale >= 4 ? 2u : 1u;
+    info.high_resolution_scale_log2 = outputScale >= 8 ? 3u : outputScale >= 4 ? 2u : 1u;   // 8: issue 055, 4 columns
     // Native output averages every anti-aliasing sample into each pixel; at 1x without anti-aliasing it reads the
     // single-sampled picture, as before 1x rendered a 2x2 grid.
     info.resolve_super_samples = outputScale >= 2 || antiAliased;

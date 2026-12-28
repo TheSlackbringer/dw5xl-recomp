@@ -422,6 +422,10 @@ if(DW5XL_BUILD_TESTS)
     add_executable(dw5xl_anti_aliasing_test tests/anti_aliasing_test.cpp)
     target_include_directories(dw5xl_anti_aliasing_test PRIVATE ../external/PS2Recomp/ps2xRuntime/include)
     add_test(NAME anti_aliasing COMMAND dw5xl_anti_aliasing_test)
+    # DW5XL-TEST issue 055: the grid of samples for each output scale, and what a card with smaller groups gets.
+    add_executable(dw5xl_render_grid_test tests/render_grid_test.cpp)
+    target_include_directories(dw5xl_render_grid_test PRIVATE ../external/PS2Recomp/ps2xRuntime/include)
+    add_test(NAME render_grid COMMAND dw5xl_render_grid_test)
     # DW5XL-TEST issue 067: the game asks the system to keep the screen on while it is played (the rule, one call
     # to the system per change, and on Windows the system's own state read back).
     add_executable(dw5xl_screen_on_test tests/screen_on_test.cpp "${PS2RECOMP_DIR}/ps2xRuntime/src/lib/ps2_screen_on.cpp")
