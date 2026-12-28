@@ -729,6 +729,9 @@ void VU1Interpreter::execLower(uint32_t instr, uint8_t *vuData, uint32_t dataSiz
                 queueP(sum, 12u);
                 return;
             }
+            // EFU sub-opcode = (bits 6-10 << 2) | (bits 0-1), matching PCSX2 LowerOP_T3_xx (indices 0x1C-0x1F):
+            // ESADD 70, ERSADD 71, ELENG 72, ERLENG 73, EATANxy 74, EATANxz 75, ESUM 76, (77 invalid), ESQRT 78, ERSQRT 79,
+            // ERCPR 7A, WAITP 7B, ESIN 7C, EATAN 7D, EEXP 7E.
             case 0x79: // ERSQRT
             {
                 const uint32_t component = (instr >> 21) & 3u;

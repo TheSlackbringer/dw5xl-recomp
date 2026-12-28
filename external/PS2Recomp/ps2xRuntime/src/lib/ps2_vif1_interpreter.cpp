@@ -4,10 +4,11 @@
 #include "runtime/ps2_memory.h"
 #include "runtime/ps2_device_queue.h"
 #include "vif1_capture.h"
+#include <algorithm>
+#include <cstring>
 
 // UNPACK fast path switch (tests compare it with the general path).
 bool g_vifUnpackFastPath = true;
-#include <cstring>
 
 enum VIFCmd : uint8_t
 {
@@ -85,6 +86,15 @@ namespace
         }
 
         return 0u;
+    }
+
+    void uploadMicroMemory(uint8_t *micro, uint32_t microSize, uint32_t address,
+                           const uint8_t *data, uint32_t size)
+    {
+        const uint32_t firstSize = std::min(size, microSize - address);
+        std::memcpy(micro + address, data, firstSize);
+        if (firstSize < size)
+            std::memcpy(micro, data + firstSize, size - firstSize);
     }
 }
 
@@ -177,25 +187,19 @@ void PS2Memory::processVIF0Data(const uint8_t *data, uint32_t sizeBytes)
         }
         else if (opcode == VIF_MPG)
         {
-            const uint32_t destAddr = static_cast<uint32_t>(imm & 0x1FFu) * 8u;
+            const uint32_t destAddr =
+                (static_cast<uint32_t>(imm) * 8u) & (PS2_VU0_CODE_SIZE - 1u);
             const uint32_t instructionCount = (num == 0u) ? 256u : static_cast<uint32_t>(num);
             const uint32_t mpgBytes = instructionCount * 8u;
-            uint32_t copyBytes = 0u;
-            if (m_vu0Code && destAddr < PS2_VU0_CODE_SIZE && mpgBytes > 0u)
-            {
-                copyBytes = mpgBytes;
-                if (destAddr + copyBytes > PS2_VU0_CODE_SIZE)
-                    copyBytes = PS2_VU0_CODE_SIZE - destAddr;
-                if (pos + copyBytes <= sizeBytes)
-                {
-                    std::memcpy(m_vu0Code + destAddr, data + pos, copyBytes);
-                    markVU0CodeModified();
-                }
-            }
-
-            pos += mpgBytes;
-            if (pos > sizeBytes)
+            if (sizeBytes - pos < mpgBytes)
                 break;
+
+            if (m_vu0Code)
+            {
+                uploadMicroMemory(m_vu0Code, PS2_VU0_CODE_SIZE, destAddr, data + pos, mpgBytes);
+                markVU0CodeModified();
+            }
+            pos += mpgBytes;
             continue;
         }
         else if ((opcode & 0x60u) == 0x60u)
@@ -521,34 +525,23 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
                 }
                 std::fprintf(stderr, "\n");
             }
-            if (m_vu1Code && mpgBytes > 0)
+            if (sizeBytes - pos < mpgBytes)
+                break;
+
+            if (m_vu1Code)
             {
-                uint32_t copyBytes = mpgBytes;
-                if (pos + copyBytes > sizeBytes)
-                    copyBytes = sizeBytes - pos;
-                if (copyBytes > 0)
+                // Issue 025: games re-upload the same microcode many times per frame. Bytes that are already
+                // there change nothing, so they must not invalidate the decode cache or the translation lookup.
+                const uint32_t firstChunk = std::min(mpgBytes, PS2_VU1_CODE_SIZE - destAddr); // wraps at the end
+                const bool same = std::memcmp(m_vu1Code + destAddr, data + pos, firstChunk) == 0 &&
+                                  std::memcmp(m_vu1Code, data + pos + firstChunk, mpgBytes - firstChunk) == 0;
+                if (!same)
                 {
-                    // Micro-memory wraps at PS2_VU1_CODE_SIZE.
-                    uint32_t firstChunk = copyBytes;
-                    if (destAddr + firstChunk > PS2_VU1_CODE_SIZE)
-                        firstChunk = PS2_VU1_CODE_SIZE - destAddr;
-                    // Issue 025: games re-upload the same microcode many times per frame. Bytes that are already
-                    // there change nothing, so they must not invalidate the decode cache or the translation lookup.
-                    const bool same = std::memcmp(m_vu1Code + destAddr, data + pos, firstChunk) == 0 &&
-                                      (copyBytes == firstChunk ||
-                                       std::memcmp(m_vu1Code, data + pos + firstChunk, copyBytes - firstChunk) == 0);
-                    if (!same)
-                    {
-                        std::memcpy(m_vu1Code + destAddr, data + pos, firstChunk);
-                        if (copyBytes > firstChunk)
-                            std::memcpy(m_vu1Code, data + pos + firstChunk, copyBytes - firstChunk);
-                        markVU1CodeModified();
-                    }
+                    uploadMicroMemory(m_vu1Code, PS2_VU1_CODE_SIZE, destAddr, data + pos, mpgBytes);
+                    markVU1CodeModified();
                 }
             }
             pos += mpgBytes;
-            if (pos > sizeBytes)
-                break;
             continue;
         }
         else if (opcode == VIF_DIRECT || opcode == VIF_DIRECTHL)

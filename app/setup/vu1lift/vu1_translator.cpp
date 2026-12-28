@@ -227,10 +227,12 @@ Lower decodeLower(uint32_t w, uint32_t pc)
 std::string blendWrap(const std::string &reg, const std::string &val, uint32_t d)
 {
     const uint32_t lm = destMask(d);
-    if (lm == 0xf)
-        return reg + " = " + val + ";";
     if (lm == 0)
         return "";
+    if (reg == "vf[0]") // constant: microcode writes there to keep only the flags (the interpreter does the same)
+        return "(void)" + val + ";";
+    if (lm == 0xf)
+        return reg + " = " + val + ";";
     return reg + F(" = blend<0x%x>(", lm) + reg + ", " + val + ");";
 }
 

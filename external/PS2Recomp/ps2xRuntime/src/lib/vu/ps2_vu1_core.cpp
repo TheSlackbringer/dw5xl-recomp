@@ -1579,6 +1579,8 @@ VU1Interpreter::InstructionUsage VU1Interpreter::decodeLowerUsage(uint32_t lower
     case 0x7C:
     case 0x7D:
     case 0x7E:
+        // EFU (PCSX2 LowerOP_T3_xx): ESADD 70, ERSADD 71, ELENG 72, ERLENG 73, EATANxy 74, EATANxz 75, ESUM 76, ESQRT 78,
+        // ERSQRT 79, ERCPR 7A, ESIN 7C, EATAN 7D, EEXP 7E (77 is invalid)
         if (m_unit == Unit::VU0)
         {
             usage.reserved = true;
@@ -2183,6 +2185,12 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
         else
         {
             execUpper(decoded.upper);
+            // vf0 is constant. Microcode uses it as a discard destination to keep
+            // only the MAC flags, so the lower instruction must still read (0,0,0,1).
+            m_state.vf[0][0] = 0.0f;
+            m_state.vf[0][1] = 0.0f;
+            m_state.vf[0][2] = 0.0f;
+            m_state.vf[0][3] = 1.0f;
             execLower(decoded.lower, vuData, dataSize, gs, memory, decoded.upper);
         }
 

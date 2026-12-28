@@ -2,7 +2,7 @@
 
 This directory is a modified copy of [PS2Recomp](https://github.com/ran-j/PS2Recomp) (GPL-3.0, see `LICENSE`), vendored into the DW5XL port on 2026-10-13. It is not the unmodified upstream release.
 
-- Upstream version: `ccc1655f4fe015b1615eb1a5d63e15acf6d69561` (2026-11-24).
+- Upstream version: `a25c97a4284aab547cbf6f50758238c8cf4ac827` (2026-12-11).
 - Applied on top: the PS2Recomp patch series kept in `../../vendor/runtime-patches/` (provenance in `../../THIRD_PARTY.md`), upstream pull requests #271 and #274, and the DW5XL runtime changes (VIF1 DIRECT/GIF PATH2 handling, libmpeg end-of-stream, PSS audio sub-stream filtering, memory card directory count, IOP SET_SREG forwarding, `sceCdBreak`, `GetSystemTimeLow`, PAL/NTSC cadence selection, paraLLEl-GS Vulkan compute renderer with 3-slot asynchronous readback ring buffer, and others).
 - Changes after vendoring are recorded in this repository's Git history.
 
