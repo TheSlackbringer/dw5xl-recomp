@@ -4090,7 +4090,14 @@ void PS2Runtime::run()
         // F4 cycles native/2x/4x output; F3 cycles the anti-aliasing choice (1-4 samples
         // per output pixel). The two are independent: 2x/4x use 4/16 samples to build the
         // larger image and AA multiplies that, up to the 16-sample limit (4x: no extra AA).
-        if (IsKeyPressed(ps2x::hotkeys::key(ps2x::hotkeys::Action::OutputScale)))
+        // Issue 055, a trial: started with PS2X_GS_SCALE=8, F4 goes between 4x and 8x, says which, and saves nothing.
+        static const bool s_trial8 = [] { const char *v = std::getenv("PS2X_GS_SCALE"); return v && std::string(v) == "8"; }();
+        if (s_trial8 && (IsKeyPressed(ps2x::hotkeys::key(ps2x::hotkeys::Action::OutputScale)) || ps2_host_input::scriptedKeyPress("F4", eeScheduler().currentVSyncTick())))
+        {
+            m_gs.setResolutionScale(m_gs.getResolutionScale() == 4u ? 8u : 4u);
+            showStateMessage(m_gs.getResolutionScale() == 8u ? "8X (1440p trial)" : "4X");
+        }
+        else if (!s_trial8 && IsKeyPressed(ps2x::hotkeys::key(ps2x::hotkeys::Action::OutputScale)))
         {
             const uint32_t current = m_gs.getResolutionScale();
             m_gs.setResolutionScale(current == 1u ? 2u : current == 2u ? 4u : 1u);
