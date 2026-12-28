@@ -4090,14 +4090,19 @@ void PS2Runtime::run()
         // F4 cycles native/2x/4x output; F3 cycles the anti-aliasing choice (1-4 samples
         // per output pixel). The two are independent: 2x/4x use 4/16 samples to build the
         // larger image and AA multiplies that, up to the 16-sample limit (4x: no extra AA).
-        // Issue 055, a trial: started with PS2X_GS_SCALE=8, F4 goes between 4x and 8x, says which, and saves nothing.
-        static const bool s_trial8 = [] { const char *v = std::getenv("PS2X_GS_SCALE"); return v && std::string(v) == "8"; }();
-        if (s_trial8 && (IsKeyPressed(ps2x::hotkeys::key(ps2x::hotkeys::Action::OutputScale)) || ps2_host_input::scriptedKeyPress("F4", eeScheduler().currentVSyncTick())))
+        // Issue 055, a trial: started with PS2X_GS_SCALE=8 (1440p) or 16 (4K), F4 goes from 4x up to that and
+        // back to 4x, says which one is shown, and saves nothing.
+        static const bool s_trial = [] { const std::string v = std::getenv("PS2X_GS_SCALE") ? std::getenv("PS2X_GS_SCALE") : ""; return v == "8" || v == "16"; }();
+        if (s_trial && (IsKeyPressed(ps2x::hotkeys::key(ps2x::hotkeys::Action::OutputScale)) || ps2_host_input::scriptedKeyPress("F4", eeScheduler().currentVSyncTick())))
         {
-            m_gs.setResolutionScale(m_gs.getResolutionScale() == 4u ? 8u : 4u);
-            showStateMessage(m_gs.getResolutionScale() == 8u ? "8X (1440p trial)" : "4X");
+            const uint32_t current = m_gs.getResolutionScale();
+            m_gs.setResolutionScale(current >= 4u && current < 16u ? current * 2u : 4u);
+            if (m_gs.getResolutionScale() == current && current != 4u) m_gs.setResolutionScale(4u); // the card's highest step
+            const uint32_t shown = m_gs.getResolutionScale();
+            showStateMessage(shown == 16u ? "4K TRIAL" : shown == 8u ? "1440P TRIAL" : "4X (HIGHEST TODAY)");
+            std::fprintf(stderr, "[trial] now %ux, the window has %d x %d real pixels\n", shown, GetRenderWidth(), GetRenderHeight());
         }
-        else if (!s_trial8 && IsKeyPressed(ps2x::hotkeys::key(ps2x::hotkeys::Action::OutputScale)))
+        else if (!s_trial && IsKeyPressed(ps2x::hotkeys::key(ps2x::hotkeys::Action::OutputScale)))
         {
             const uint32_t current = m_gs.getResolutionScale();
             m_gs.setResolutionScale(current == 1u ? 2u : current == 2u ? 4u : 1u);

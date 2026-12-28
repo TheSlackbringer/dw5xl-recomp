@@ -1489,7 +1489,8 @@ void applyChanges(const dw5xl::pcsettings::Snapshot &s)
 {
     using namespace dw5xl::pcsettings;
     GS &gs = g_runtime->gs();
-    if (gs.getResolutionScale() != kScales[s.values.resolution]) ps2x::settings::setResolutionScale(gs, kScales[s.values.resolution]);
+    // Issue 055, a trial: above 4x the row shows its highest value; leaving it there keeps the trial.
+    if (gs.getResolutionScale() != kScales[s.values.resolution] && (gs.getResolutionScale() < 8u || s.values.resolution != 2)) ps2x::settings::setResolutionScale(gs, kScales[s.values.resolution]);
     // Issue 069: against the player's choice, not what the renderer makes of it (4x output has no samples left).
     const uint32_t choice = ps2x::settings::antiAliasing(), chosen = ps2x::aa::choiceFromMenu(kSamples[s.values.antiAliasing], choice, s.gpuSamples);
     if (chosen != choice) ps2x::settings::setAntiAliasing(gs, chosen);

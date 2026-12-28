@@ -35,6 +35,15 @@ int main()
         require((1u << g.yLog2) == scale, "the scale is the number of lines", scale, 1u << g.yLog2);
     }
 
+    // 4K (test switch 16): 8 x 8 samples on cards with groups of 64; 32 samples stay the step below.
+    require(mostSamples(64u) == 64u, "groups of 64 draw 64 samples", mostSamples(64u), 64u);
+    require(supportedScale(16u, 64u) == 16u && supportedScale(8u, 64u) == 8u, "both steps can be chosen", supportedScale(16u, 64u), supportedScale(8u, 64u));
+    const Grid highest = forScale(16u);
+    require(highest.samples == 64u && highest.xLog2 == 3u && highest.yLog2 == 3u, "8 x 8 samples", highest.samples, 64u);
+    require((512u << highest.xLog2) >= 3840u, "columns drawn in battle (512 on the PS2)", 512u << highest.xLog2, 3840u);
+    require(supportedScale(16u, 32u) == 8u && supportedScale(16u, 16u) == 4u && supportedScale(16u, 8u) == 2u, "smaller groups get the best they can",
+            supportedScale(16u, 32u), supportedScale(16u, 16u));
+
     // A card that cannot draw it gets the best it can, never more samples than its groups hold.
     require(supportedScale(8u, 16u) == 4u, "groups of 16 stay at 4x", supportedScale(8u, 16u), 4u);
     require(supportedScale(8u, 8u) == 2u && supportedScale(8u, 4u) == 2u, "smaller groups stay at 2x", 8u, 8u);
