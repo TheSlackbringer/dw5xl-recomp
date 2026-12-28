@@ -104,13 +104,6 @@ namespace ps2x::iop
         virtual void freeGuest(uint32_t address) = 0;
 
         virtual void audioCommand(uint32_t sid, uint32_t function, GuestBuffer send, GuestBuffer receive) = 0;
-        // Optional native SPU2 mixer output. Existing test and service hosts may
-        // omit playback while the IOP still runs its sound hardware normally.
-        virtual void audioSamples(std::span<const int16_t> stereo48k)
-        {
-            (void)stereo48k;
-        }
-
         // Native hosts may clock the IOP independently of slow EE rendering.
         // nullopt retains deterministic EE/8 cycle accounting for other hosts.
         // DW5XL (issue 023 3S): SPU2 key-ons with their samples, while the host wants them (spu2_sound.h).
@@ -133,6 +126,17 @@ namespace ps2x::iop
             (void)size;
             return std::nullopt;
         }
+
+        // Mixed SPU2 output: interleaved stereo 16-bit frames at 48 kHz, produced in emulated time.
+        virtual void audioOutput(const int16_t *samples, size_t frames)
+        {
+            (void)samples;
+            (void)frames;
+        }
+
+        // DW5XL: whether the SIO2 port and its memory cards (raw 8 MB images) are emulated. Without, the registers
+        // are plain storage, and a host that serves memory cards itself gets no second one and no image file.
+        virtual bool emulatesSio2() const { return true; }
 
         virtual std::string hostPath(HostPathKind kind) const = 0;
         virtual std::string translateGuestPath(std::string_view path) const = 0;

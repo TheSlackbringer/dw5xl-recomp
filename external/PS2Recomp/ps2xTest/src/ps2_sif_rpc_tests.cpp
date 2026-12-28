@@ -12,6 +12,9 @@
 #include <filesystem>
 #include <string>
 #include <vector>
+#include "ps2x/iop/iop_subsystem.h"
+#include <chrono>
+#include <thread>
 
 using namespace ps2_syscalls;
 
@@ -211,6 +214,34 @@ void register_ps2_sif_rpc_tests()
             t.IsTrue(env.runtime.isIopMemoryRange(allocation, 64u), "SifInitRpc must preserve IOP allocation ownership");
             t.IsTrue(env.runtime.readIopMemory(allocation, actual.data(), actual.size()) && actual == canary,
                      "SifInitRpc must preserve the existing IOP memory contents");
+        });
+
+        tc.Run("Guest checkpoints run the IOP in bounded batches", [](TestCase &t)
+        {
+            TestEnv env;
+            EeScheduler &scheduler = env.runtime.eeScheduler();
+            const uint64_t start = env.runtime.iopDebugSnapshot().emulatorCycles;
+
+            constexpr uint32_t kStep = EeScheduler::kGeneratedCheckpointCycles;
+            // DW5XL: the runtime's IOP follows the host's clock, not EE/8, and looks at it every so many EE cycles.
+            static_assert(ps2x::iop::kIopHostClockPollEeCycles % EeScheduler::kIopBatchEeCycles == 0u);
+            constexpr uint64_t kStepsPerBatch = ps2x::iop::kIopHostClockPollEeCycles / kStep;
+            for (uint64_t i = 0; i + 1u < kStepsPerBatch; ++i)
+                (void)scheduler.checkpointDue(kStep);
+            t.Equals(env.runtime.iopDebugSnapshot().emulatorCycles, start,
+                     "IOP should not run for every few dozen guest cycles");
+
+            (void)scheduler.checkpointDue(kStep);
+            const uint64_t afterBatch = env.runtime.iopDebugSnapshot().emulatorCycles;
+            t.IsTrue(afterBatch > start, "IOP must catch up once a batch has accumulated");
+
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            for (uint64_t i = 0; i + 1u < kStepsPerBatch; ++i)
+                (void)scheduler.checkpointDue(kStep);
+            t.Equals(env.runtime.iopDebugSnapshot().emulatorCycles, afterBatch, "the next batch starts anew");
+            scheduler.accountCycles(kStep);
+            t.IsTrue(env.runtime.iopDebugSnapshot().emulatorCycles > afterBatch,
+                     "accountCycles must run the IOP up to the current time");
         });
 
         tc.Run("SifLoadModule validates ROM modules and activates their HLE service", [](TestCase &t)

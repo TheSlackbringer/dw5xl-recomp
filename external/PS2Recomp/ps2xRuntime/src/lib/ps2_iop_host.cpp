@@ -274,9 +274,9 @@ void PS2IopHostAdapter::audioCommand(uint32_t sid,
                                             receive.size);
 }
 
-void PS2IopHostAdapter::audioSamples(std::span<const int16_t> stereo48k)
+void PS2IopHostAdapter::audioOutput(const int16_t *samples, size_t frames)
 {
-    m_runtime.audioBackend().submitPcm(stereo48k);
+    m_runtime.audioBackend().submitPcm(std::span<const int16_t>(samples, frames * 2u));
 }
 
 bool PS2IopHostAdapter::wantsSpu2KeyOns() const

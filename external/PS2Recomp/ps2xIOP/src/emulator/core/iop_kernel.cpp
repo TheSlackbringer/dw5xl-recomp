@@ -28,13 +28,13 @@ namespace ps2x::iop::detail
     {
         m_threads.clear();
         m_threadList.clear();
-        m_hasDeadThreads = false;
         m_semaphores.clear();
         m_eventFlags.clear();
         m_nextThreadId = 1;
         m_nextSemaphoreId = 1;
         m_nextEventFlagId = 1;
         m_currentThread = nullptr;
+        m_maybeDeadThreads = false;
     }
 
     bool IopKernel::dispatchThreadImport(uint16_t ordinal, IopCpuState &cpu, uint64_t currentCycle)
@@ -112,7 +112,7 @@ namespace ps2x::iop::detail
             if (m_currentThread != nullptr)
             {
                 m_currentThread->state = ordinal == 9 ? IopThreadState::Dead : IopThreadState::Dormant;
-                m_hasDeadThreads |= ordinal == 9;
+                m_maybeDeadThreads = m_maybeDeadThreads || ordinal == 9;
                 cpu.stopped = true;
                 cpu.yielded = true;
             }
@@ -480,6 +480,38 @@ namespace ps2x::iop::detail
         }
     }
 
+    bool IopKernel::eventFlagReady(int id, uint32_t bits, uint32_t mode) const
+    {
+        const auto event = m_eventFlags.find(id);
+        return event == m_eventFlags.end() || bits == 0u || eventSatisfied(event->second, bits, mode);
+    }
+
+    bool IopKernel::hasReadyAtOrAbove(int priority) const noexcept
+    {
+        for (const auto &[id, thread] : m_threads)
+        {
+            if (thread.state == IopThreadState::Ready && static_cast<int>(thread.priority) <= priority)
+                return true;
+        }
+        return false;
+    }
+
+    bool IopKernel::hasCriticalSectionInProgress() const noexcept
+    {
+        for (const auto &[id, thread] : m_threads)
+        {
+            if (thread.state == IopThreadState::Ready && thread.sliceEndedWithInterruptsOff)
+                return true;
+        }
+        return false;
+    }
+
+    bool IopKernel::semaphoreReady(int id) const
+    {
+        const auto semaphore = m_semaphores.find(id);
+        return semaphore == m_semaphores.end() || semaphore->second.current > 0;
+    }
+
     bool IopKernel::eventSatisfied(const EventFlag &event, uint32_t bits, uint32_t mode)
     {
         if (bits == 0u)
@@ -626,39 +658,7 @@ namespace ps2x::iop::detail
                 setV0(0);
                 cpu.yielded = true;
             }
-            else if (m_hostWaitPump)
-            {
-                // On the PS2 an RPC server function runs in its module's RPC thread, so this wait
-                // blocks there while the module's other threads run (e.g. KOEISND's stop waits for
-                // its stream thread to park). Run them until the flag is satisfied.
-                const int id = event->second.id;
-                // Bounded: stop after ~110 ms of IOP time, or once no IOP thread has run for ~3.5 ms
-                // (all blocked, e.g. on the EE), so waits that only the EE can satisfy fail as before.
-                constexpr uint32_t kMaxHostWaitSlices = 1024u;
-                constexpr uint32_t kMaxIdleSlices = 32u;
-                int32_t result = -418;
-                uint32_t slice = 0, idle = 0;
-                for (; slice < kMaxHostWaitSlices && idle < kMaxIdleSlices; ++slice)
-                {
-                    idle = m_hostWaitPump() ? 0u : idle + 1u;
-                    const auto current = m_eventFlags.find(id);
-                    if (current == m_eventFlags.end())
-                    {
-                        result = -1;
-                        break;
-                    }
-                    if (eventSatisfied(current->second, bits, mode))
-                    {
-                        if (cpu.gpr[7] != 0u)
-                            m_memory.write32(cpu.gpr[7], current->second.bits);
-                        if ((mode & 0x10u) != 0u)
-                            current->second.bits = 0u;
-                        result = 0;
-                        break;
-                    }
-                }
-                setV0(result);
-            }
+            // Outside a thread (an RPC server function run by the host) IopEmulator::waitOutsideThread has waited.
             else
                 setV0(-418);
             return true;
@@ -713,16 +713,26 @@ namespace ps2x::iop::detail
 
     IopThread *IopKernel::beginNextReady(uint64_t currentCycle)
     {
-        // Wake due delays and pick the lowest priority (then lowest id) Ready thread in one
-        // id-ordered pass; same result as waking everything first and then selecting.
+        // Wakes due delays and picks the next thread in one id-ordered pass.
         IopThread *next = nullptr;
+        bool resumeCriticalSection = false;
         for (IopThread *thread : m_threadList)
         {
             if (thread->state == IopThreadState::Delay && thread->wakeCycle <= currentCycle)
                 thread->state = IopThreadState::Ready;
-            if (thread->state != IopThreadState::Ready)
+            if (thread->state != IopThreadState::Ready || resumeCriticalSection)
                 continue;
-            if (next == nullptr || thread->priority < next->priority)
+            if (thread->sliceEndedWithInterruptsOff)
+            {
+                next = thread;
+                resumeCriticalSection = true;
+                continue;
+            }
+            // Among equal priorities the interrupted thread goes first; one that merely became ready
+            // (e.g. its DelayThread expired) must not cut into it.
+            if (next == nullptr || thread->priority < next->priority ||
+                (thread->priority == next->priority &&
+                 (thread->sliceEnded != next->sliceEnded ? thread->sliceEnded : thread->id < next->id)))
                 next = thread;
         }
         if (next == nullptr)
@@ -748,10 +758,17 @@ namespace ps2x::iop::detail
 
     void IopKernel::endTimeslice(IopThread &thread, uint32_t returnSentinel)
     {
+        thread.sliceEnded = false;
+        thread.sliceEndedWithInterruptsOff = false;
         if (thread.cpu.pc == returnSentinel || thread.cpu.stopped)
             thread.state = IopThreadState::Dormant;
         else if (thread.state == IopThreadState::Running)
+        {
             thread.state = IopThreadState::Ready;
+            // A yield (e.g. RotateThreadReadyQueue) gives way; running out of emulator budget does not.
+            thread.sliceEnded = !thread.cpu.yielded;
+            thread.sliceEndedWithInterruptsOff = thread.sliceEnded && m_memory.interruptControl() == 0u;
+        }
         m_currentThread = nullptr;
         cleanupDeadThreads();
     }
@@ -766,9 +783,9 @@ namespace ps2x::iop::detail
 
     void IopKernel::cleanupDeadThreads()
     {
-        if (!m_hasDeadThreads)
+        if (!m_maybeDeadThreads)
             return;
-        m_hasDeadThreads = false;
+        m_maybeDeadThreads = false;
         for (auto thread = m_threads.begin(); thread != m_threads.end();)
         {
             if (thread->second.state != IopThreadState::Dead)
@@ -791,7 +808,7 @@ namespace ps2x::iop::detail
             if (pc >= base && pc < base + size)
             {
                 thread.state = IopThreadState::Dead;
-                m_hasDeadThreads = true;
+                m_maybeDeadThreads = true;
             }
         }
     }
@@ -803,8 +820,23 @@ namespace ps2x::iop::detail
     void IopKernel::serializeState(ps2x::StateArchive &a)
     {
         a.tag("IKRN");
+        // The two slice flags lie in what was padding at the end of IopThread, so states of builds without them keep
+        // their size and load; whatever such a state has there counts as "not set" unless it is exactly 1.
+        static_assert(offsetof(IopThread, sliceEndedWithInterruptsOff) < sizeof(IopThread) &&
+                      offsetof(IopThread, sliceEnded) >= offsetof(IopThread, wakeupCount) + sizeof(int) &&
+                      sizeof(IopThread) == ((offsetof(IopThread, wakeupCount) + sizeof(int) + 7u) & ~size_t{7}));
         a.podMap(m_threads);
-        a.value(m_hasDeadThreads);
+        if (a.loading())
+            for (auto &[id, thread] : m_threads)
+            {
+                unsigned char flags[2];
+                std::memcpy(&flags[0], reinterpret_cast<const unsigned char *>(&thread) + offsetof(IopThread, sliceEnded), 1u);
+                std::memcpy(&flags[1], reinterpret_cast<const unsigned char *>(&thread) +
+                                           offsetof(IopThread, sliceEndedWithInterruptsOff), 1u);
+                thread.sliceEnded = flags[0] == 1u;
+                thread.sliceEndedWithInterruptsOff = flags[1] == 1u;
+            }
+        a.value(m_maybeDeadThreads);
         a.podMap(m_semaphores);
         a.podMap(m_eventFlags);
         a.value(m_nextThreadId);

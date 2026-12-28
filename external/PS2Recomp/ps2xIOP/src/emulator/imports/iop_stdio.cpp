@@ -1,6 +1,7 @@
 #include <cstring>
 #include <cstdio>
 #include "iop_stdio.h"
+#include "iop_format.h"
 
 #include "../core/iop_cpu.h"
 #include "../core/iop_memory.h"
@@ -30,77 +31,37 @@ namespace ps2x::iop::detail
             setV0(static_cast<uint32_t>(text.size()) + resultBias);
         };
 
-        switch (ordinal)
+        // o32 varargs: argument words after the format continue in a1..a3, then at sp+16+4n.
+        const auto logFormatted = [&](std::string_view prefix, uint32_t formatAddress, uint32_t firstArgSlot)
         {
-        case 4: // printf(fmt, ...): a1-a3 then the stack (o32: 5th arg at sp+16)
-        {
-            const std::string format = m_memory.readString(a0, 2048u);
-            uint32_t argIndex = 0u;
+            uint32_t slot = firstArgSlot;
             const auto nextArg = [&]() -> uint32_t
             {
-                const uint32_t i = argIndex++;
-                if (i < 3u)
-                    return cpu.gpr[5u + i];
-                return m_memory.read32(cpu.gpr[29] + 16u + (i - 3u) * 4u);
+                const uint32_t index = slot++;
+                return index < 4u ? cpu.gpr[4u + index] : m_memory.read32(cpu.gpr[29] + index * 4u);
             };
-            std::string out;
-            for (size_t i = 0; i < format.size(); ++i)
+            const std::string text = formatIopString(m_memory, m_memory.readString(formatAddress, 2048u), nextArg);
+            m_host.log(LogLevel::Info, std::string(prefix) + text);
+            setV0(static_cast<uint32_t>(text.size()));
+        };
+        const auto logFormattedList = [&](std::string_view prefix, uint32_t formatAddress, uint32_t argList)
+        {
+            const auto nextArg = [&]() -> uint32_t
             {
-                if (format[i] != '%')
-                {
-                    out.push_back(format[i]);
-                    continue;
-                }
-                std::string spec = "%";
-                size_t j = i + 1u;
-                while (j < format.size() && std::strchr("-+ #0123456789.lhz", format[j]))
-                {
-                    if (format[j] != 'l' && format[j] != 'h' && format[j] != 'z')
-                        spec.push_back(format[j]);
-                    ++j;
-                }
-                if (j >= format.size())
-                    break;
-                const char conv = format[j];
-                i = j;
-                char buf[512];
-                switch (conv)
-                {
-                case 'd': case 'i':
-                    std::snprintf(buf, sizeof(buf), (spec + "d").c_str(), static_cast<int32_t>(nextArg()));
-                    out += buf;
-                    break;
-                case 'u': case 'x': case 'X': case 'o':
-                    std::snprintf(buf, sizeof(buf), (spec + conv).c_str(), nextArg());
-                    out += buf;
-                    break;
-                case 'p':
-                    std::snprintf(buf, sizeof(buf), "0x%08x", nextArg());
-                    out += buf;
-                    break;
-                case 'c':
-                    out.push_back(static_cast<char>(nextArg()));
-                    break;
-                case 's':
-                {
-                    const std::string str = m_memory.readString(nextArg(), 400u);
-                    std::snprintf(buf, sizeof(buf), (spec + "s").c_str(), str.c_str());
-                    out += buf;
-                    break;
-                }
-                case '%':
-                    out.push_back('%');
-                    break;
-                default:
-                    out += spec;
-                    out.push_back(conv);
-                    break;
-                }
-            }
-            m_host.log(LogLevel::Info, "[IOP printf] " + out);
-            setV0(static_cast<uint32_t>(out.size()));
+                const uint32_t value = m_memory.read32(argList);
+                argList += 4u;
+                return value;
+            };
+            const std::string text = formatIopString(m_memory, m_memory.readString(formatAddress, 2048u), nextArg);
+            m_host.log(LogLevel::Info, std::string(prefix) + text);
+            setV0(static_cast<uint32_t>(text.size()));
+        };
+
+        switch (ordinal)
+        {
+        case 4: // printf
+            logFormatted("[IOP printf] ", a0, 1u);
             return true;
-        }
         case 5: // getchar
         case 10:
             setV0(0xFFFFFFFFu);
@@ -117,7 +78,7 @@ namespace ps2x::iop::detail
             setV0(0u);
             return true;
         case 9: // fdprintf
-            logString("[IOP fdprintf] ", a1);
+            logFormatted("[IOP fdprintf] ", a1, 2u);
             return true;
         case 11:
             setV0(a0 & 0xFFu);
@@ -126,7 +87,7 @@ namespace ps2x::iop::detail
             logString("[IOP fdputs] ", a0);
             return true;
         case 14: // vfdprintf
-            logString("[IOP vfdprintf] ", a1);
+            logFormattedList("[IOP vfdprintf] ", a1, cpu.gpr[6]);
             return true;
         default:
             return false;

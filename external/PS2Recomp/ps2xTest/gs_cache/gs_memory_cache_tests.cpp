@@ -51,6 +51,7 @@ namespace
     {
         BackendFixture f;
         GSMem::TexturePageCache cache;
+        cache.SetCopyOnMiss(true); // reads in place otherwise: the renderer snapshots a page it is about to write
         constexpr uint32_t base = 31;
         const auto read = [&](uint32_t psm)
         {
@@ -74,6 +75,7 @@ namespace
     {
         BackendFixture f;
         GSMem::TexturePageCache cache;
+        cache.SetCopyOnMiss(true); // reads in place otherwise: the renderer snapshots a page it is about to write
         f.backend.WriteVram(GS_PSM_CT32, 32, 2, 0, 0, kRed);
         expectEqual(GSMem::ReadTexture(cache, f.vram.data(), GS_PSM_CT32, 32, 2, 0, 0), kRed, "prime aligned view");
         f.backend.WriteVram(GS_PSM_CT32, 32, 2, 0, 0, kGreen);

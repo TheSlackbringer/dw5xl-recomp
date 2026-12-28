@@ -22,6 +22,7 @@
 #include "ps2_host_backend.h"
 #include "rlgl.h"
 #include "ps2_iop_host.h"
+#include "ps2_audio_stream.h"
 #include "ps2x/iop/iop_subsystem.h"
 
 #include <iostream>
@@ -35,6 +36,8 @@
 #include <limits>
 #include <chrono>
 #include <atomic>
+#include <cstdio>
+#include <cstdlib>
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
@@ -1418,6 +1421,7 @@ PS2Runtime::PS2Runtime()
     for (const auto *image : staticCodeImages())
         if (!registerCompiledCodeImage(*image))
             throw std::runtime_error("Invalid generated copied-code metadata");
+    m_memory.setNativeIpuInput(true);
     m_iopHost = std::make_unique<PS2IopHostAdapter>(*this);
     m_iopSubsystem = std::make_unique<ps2x::iop::IopSubsystem>(*m_iopHost);
 
@@ -1531,6 +1535,11 @@ bool PS2Runtime::stopIopModule(int32_t moduleId, int32_t *result)
 ps2x::iop::RpcAbi PS2Runtime::selectIopRpcAbi(const ps2x::iop::RpcAbiRequest &request) const
 {
     return m_iopSubsystem->selectRpcAbi(request);
+}
+
+int32_t PS2Runtime::findIopModuleByAddress(uint32_t iopAddress) const noexcept
+{
+    return m_iopSubsystem->findModuleByAddress(iopAddress);
 }
 
 bool PS2Runtime::canBindIopRpc(uint32_t sid) const noexcept
@@ -2562,7 +2571,7 @@ PS2Runtime::MissingFunctionPolicy PS2Runtime::missingFunctionPolicy() const
 
 void PS2Runtime::resetMissingFunctionReportOnce()
 {
-    m_missingFunctionReported.store(false, std::memory_order_release);
+    m_missingFunctionReports.store(0u, std::memory_order_release);
 }
 
 void PS2Runtime::reportMissingFunction(uint8_t *rdram,
@@ -2573,7 +2582,12 @@ void PS2Runtime::reportMissingFunction(uint8_t *rdram,
                                        const char *debugName)
 {
     const MissingFunctionPolicy policy = missingFunctionPolicy();
-    const bool firstReport = !m_missingFunctionReported.exchange(true, std::memory_order_acq_rel);
+    // One line per distinct failure is what a play log needs; a game that keeps hitting missing
+    // targets after the first would otherwise hide every later one, so report the first few.
+    constexpr uint32_t kMaxMissingFunctionReports = 16u;
+    const uint32_t reportIndex = m_missingFunctionReports.fetch_add(1u, std::memory_order_acq_rel);
+    const bool firstReport = reportIndex < kMaxMissingFunctionReports;
+    const bool breakOnce = reportIndex == 0u;
 
     const uint32_t pc = ctx->pc;
     const uint32_t ra = static_cast<uint32_t>(_mm_extract_epi32(ctx->r[31], 0));
@@ -2707,7 +2721,7 @@ void PS2Runtime::reportMissingFunction(uint8_t *rdram,
         }
     }
 
-    if (firstReport && policy == MissingFunctionPolicy::BreakOnce)
+    if (breakOnce && policy == MissingFunctionPolicy::BreakOnce)
     {
 #if defined(_MSC_VER)
         __debugbreak();
@@ -3418,6 +3432,23 @@ uint32_t PS2Runtime::reserveAsyncCallbackStack(uint32_t size, uint32_t alignment
 
     m_asyncCallbackStackTop = base;
     return top - 0x10u;
+}
+
+void PS2Runtime::excludeAsyncCallbackStackRange(uint32_t base, uint32_t end)
+{
+    std::lock_guard<std::mutex> lock(m_asyncCallbackStackMutex);
+    if (end <= m_asyncCallbackStackFloor || base >= m_asyncCallbackStackTop)
+    {
+        return;
+    }
+    if (base < m_asyncCallbackStackFloor)
+    {
+        std::cerr << "[runtime] stack range 0x" << std::hex << base << "-0x" << end
+                  << " covers the async callback stack area starting at 0x" << m_asyncCallbackStackFloor
+                  << std::dec << "; callbacks may corrupt it" << std::endl;
+        return;
+    }
+    m_asyncCallbackStackTop = base & ~(kGuestHeapDefaultAlignment - 1u);
 }
 
 uint8_t PS2Runtime::Load8(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr)

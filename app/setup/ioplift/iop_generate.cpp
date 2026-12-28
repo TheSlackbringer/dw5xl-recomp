@@ -94,7 +94,11 @@ namespace dw5xl::ioplift
                 return false;
             }
             auto memory = std::make_unique<ps2x::iop::detail::IopMemory>();
-            const auto loaded = ps2x::iop::detail::IopModuleLoader::load(image, *memory, input.base);
+            // The modules below this one take their place first, so it loads where the game has it.
+            using ps2x::iop::detail::IopMemory;
+            if (input.base > IopMemory::HeapBase)
+                (void)memory->allocate(input.base - IopMemory::HeapBase, 16u, IopMemory::HeapBase);
+            const auto loaded = ps2x::iop::detail::IopModuleLoader::load(image, *memory);
             if (!loaded || loaded.base != input.base || !loaded.relocationsComplete)
             {
                 error = std::string(input.file) + " did not load at its address";

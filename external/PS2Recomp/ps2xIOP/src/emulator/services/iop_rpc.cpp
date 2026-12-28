@@ -229,6 +229,7 @@ namespace ps2x::iop::detail
             server.callback = m_memory.read32(stackPointer + 16u);
             server.callbackBuffer = m_memory.read32(stackPointer + 20u);
             server.queue = m_memory.read32(stackPointer + 24u);
+            server.priority = m_kernel.currentPriority();
             m_servers[server.sid] = server;
             if (server.serverData != 0u)
             {
@@ -259,9 +260,25 @@ namespace ps2x::iop::detail
             m_kernel.sleepCurrent(cpu);
             setV0(0);
             return true;
-        case 23:
+        case 23: // sceSifGetOtherData(receiveData, eeSource, iopDestination, size, mode)
+        {
+            // Servers pull large payloads (e.g. memory card writes) straight from EE memory.
+            const uint32_t source = cpu.gpr[5];
+            const uint32_t destination = cpu.gpr[6];
+            const int32_t size = static_cast<int32_t>(cpu.gpr[7]);
+            if (size > 0)
+            {
+                std::vector<uint8_t> payload(static_cast<size_t>(size));
+                if (!m_host.readGuest(source, payload.data(), payload.size()) ||
+                    !m_memory.writeRam(destination, payload.data(), payload.size()))
+                {
+                    setV0(static_cast<uint32_t>(-1));
+                    return true;
+                }
+            }
             setV0(0);
             return true;
+        }
         case 24: // RemoveRpc
         {
             const uint32_t serverData = cpu.gpr[4];
@@ -440,6 +457,12 @@ namespace ps2x::iop::detail
         }
     }
 
+    int IopRpcBridge::serverPriority(uint32_t sid) const noexcept
+    {
+        const auto server = m_servers.find(sid);
+        return server != m_servers.end() ? server->second.priority : -1;
+    }
+
     bool IopRpcBridge::hasServer(uint32_t sid) const noexcept
     {
         const auto server = m_servers.find(sid);
@@ -453,7 +476,22 @@ namespace ps2x::iop::detail
     void IopRpcBridge::serializeState(ps2x::StateArchive &a)
     {
         a.tag("IRPC");
-        a.podMap(m_servers);
+        // The servers as states have always held them, without the priority added since: a state keeps its format.
+        struct SavedServer
+        {
+            uint32_t sid, serverData, function, gp, buffer, callback, callbackBuffer, queue;
+        };
+        std::unordered_map<uint32_t, SavedServer> servers;
+        if (a.saving())
+            for (const auto &[sid, s] : m_servers)
+                servers[sid] = {s.sid, s.serverData, s.function, s.gp, s.buffer, s.callback, s.callbackBuffer, s.queue};
+        a.podMap(servers);
+        if (a.loading())
+        {
+            m_servers.clear();
+            for (const auto &[sid, s] : servers)
+                m_servers[sid] = {s.sid, s.serverData, s.function, s.gp, s.buffer, s.callback, s.callbackBuffer, s.queue, -1};
+        }
         a.value(m_nextDmaId);
         a.value(m_sifInitialized);
         // Issue 009 v4.7: the queue -> loop thread table (design 1a, v4.4) is not saved, so a state keeps the format of
@@ -488,6 +526,11 @@ namespace ps2x::iop::detail
                     std::fprintf(stderr, "[iop-rpc] queue 0x%x: %d sleeping threads with it in a0 after a load; its "
                                          "requests run at once\n", server.queue, matches);
             }
+            // A server's priority is its thread's: known again for those whose thread was found.
+            for (auto &[sid, server] : m_servers)
+                if (const auto loop = m_queueThreads.find(server.queue); loop != m_queueThreads.end())
+                    if (const IopThread *thread = m_kernel.findThread(loop->second))
+                        server.priority = static_cast<int>(thread->priority);
         }
     }
 }

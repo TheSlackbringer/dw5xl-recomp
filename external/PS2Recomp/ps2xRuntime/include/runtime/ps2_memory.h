@@ -13,6 +13,7 @@
 #include <exception>
 
 #include "gs/ps2_gif_arbiter.h"
+#include "ps2_ipu.h"
 #if defined(_MSC_VER)
 #include <intrin.h>
 #elif defined(USE_SSE2NEON)
@@ -114,6 +115,16 @@ inline bool ps2IsScratchpadAddress(uint32_t addr)
     }
 
     return false;
+}
+
+// DMAC addresses (MADR, TADR, ASR, DMAtag ADDR) select scratchpad with bit 31 and carry its offset in the low bits.
+inline uint32_t ps2DmacAddressToEe(uint32_t addr)
+{
+    if ((addr & 0x80000000u) != 0u && (addr & 0x7FFFFFFFu) < PS2_SCRATCHPAD_SIZE)
+    {
+        return PS2_SCRATCHPAD_BASE + (addr & (PS2_SCRATCHPAD_SIZE - 1u));
+    }
+    return addr;
 }
 
 inline uint32_t ps2ScratchpadOffset(uint32_t addr)
@@ -293,6 +304,7 @@ public:
     uint8_t *getRDRAM() { return m_rdram; }
     const uint8_t *getRDRAM() const { return m_rdram; }
     uint8_t *getScratchpad() { return m_scratchpad; }
+    Ps2Ipu &ipu() { return m_ipu; }
     uint8_t *getIOPRAM() { return iop_ram; }
     uint64_t dmaStartCount() const { return m_dmaStartCount.load(std::memory_order_relaxed); }
     uint64_t gifCopyCount() const { return m_gifCopyCount.load(std::memory_order_relaxed); }
@@ -334,6 +346,10 @@ public:
     // Calls belong to the EE executor; reset starts a new stream generation.
     void creditIpuInputBytes(uint64_t byteCount);
     void resetIpuInputConsumption() noexcept;
+    // DW5XL: the native movie decoder (MPEG.cpp) takes the toIPU channel's data and the IPU model leaves both IPU
+    // channels alone. A PS2Runtime starts this way; a game that has the IPU itself decode gets the model from its
+    // first IDEC, BDEC, VDEC or FDEC on.
+    void setNativeIpuInput(bool native) noexcept { m_nativeIpuInput = native; }
 
     // EE timers advance from the scheduler's emulated EE-cycle clock. The
     // returned mask uses bits 0..3 for newly raised TIM0..TIM3 interrupts.
@@ -514,8 +530,22 @@ public:
     bool m_ipuInputTagLoaded = false;
     bool m_ipuInputEndAfterPayload = false;
     void processIpuInputConsumption();
+    bool m_nativeIpuInput = false;
     bool tryProcessScratchpadDma(uint32_t channelBase, uint32_t chcr);
+    bool tryStartIpuDma(uint32_t channelBase, uint32_t chcr);
+    void serviceIpuDma();
+    bool appendDmaSource(uint32_t address, uint32_t bytes, std::vector<uint8_t> &out) const;
     void completeDmacChannel(uint32_t channelBase, uint32_t cause);
+    size_t pullToIpu(uint8_t *destination, size_t maxQuadwords);
+    bool processToScratchpadChain(uint32_t chcr);
+    // DMAC stall control (D_CTRL.STS/STD, D_STADR): sources advance D_STADR, drains park on REFS tags beyond it.
+    static constexpr uint32_t kStallSourceFromSpr = 2u;
+    static constexpr uint32_t kStallSourceFromIpu = 3u;
+    bool dmaStallBlocks(uint32_t channelBase, uint32_t dataAddr, uint32_t qwc);
+    void advanceDmaStallAddress(uint32_t sourceChannel, uint32_t physicalEnd);
+    uint32_t m_stalledDrainChannel = 0u;
+    Ps2Ipu m_ipu;
+    bool m_toIpuLastTag = false;
     void queueCompletedDmacCause(uint32_t cause);
 };
 

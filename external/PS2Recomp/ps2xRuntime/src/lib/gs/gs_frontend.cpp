@@ -1112,7 +1112,7 @@ void GS::processGIFPacket(const uint8_t *data, uint32_t sizeBytes)
                 st.reglistPad = false;
             }
         }
-        else // IMAGE
+        else // IMAGE; FLG=3 ("disabled" in the GS manual) behaves exactly like it
         {
             const uint32_t availQw = (sizeBytes - offset) / 16u;
             const uint32_t takeQw = std::min<uint32_t>(availQw, st.remaining);

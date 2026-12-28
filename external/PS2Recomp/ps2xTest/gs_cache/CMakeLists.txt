@@ -61,6 +61,12 @@ add_gs_cache_suite(ps2_gs_clut_cache_tests gs_clut_cache_tests.cpp clut
     reserved_cld nonindexed_cld tex2_reload shared_contexts
     csa_ct32 csa_ct16 csa_ct16s texa_without_reload palette_before_filtering high_planes)
 
+if(TARGET ps2_runtime)
+    # This suite pulls the runtime object in, which wants a game's function table: the empty one of ps2x_tests.
+    target_sources(ps2_gs_clut_cache_tests PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../src/test_function_table.cpp")
+    ps2x_stage_ffmpeg_runtime_dlls(ps2_gs_clut_cache_tests)
+endif()
+
 if(PS2_GS_CACHE_BUILD_MEMORY_TESTS)
     add_gs_cache_suite(ps2_gs_memory_cache_tests gs_memory_cache_tests.cpp memory
         ct32 ct24 ct16 ct16s t8 t4 t8h t4hl t4hh z32 z24 z16 z16s

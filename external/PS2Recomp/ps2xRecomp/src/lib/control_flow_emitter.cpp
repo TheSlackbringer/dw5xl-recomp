@@ -409,6 +409,7 @@ namespace ps2recomp
         case OPCODE_BNE:
         case OPCODE_BNEL:
             return fmt::format("GPR_U64(ctx, {}) != GPR_U64(ctx, {})", rsReg, rtReg);
+        // Sign branches test all 64 bits: an ld of an IPU register yields 0x00000000_8xxxxxxx, which is positive.
         case OPCODE_BLEZ:
         case OPCODE_BLEZL:
             return fmt::format("GPR_S64(ctx, {}) <= 0", rsReg);

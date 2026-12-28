@@ -68,8 +68,15 @@ void PS2Memory::serializeState(ps2x::StateArchive &a)
     a.value(m_ipuInputCredit);
     a.value(m_ipuInputTagLoaded);
     a.value(m_ipuInputEndAfterPayload);
+    // The IPU model and a stalled DMA drain are not part of a state (this game uses neither: its movies and pictures
+    // are decoded natively).
+    if (a.saving() && (!m_ipu.idle() || m_stalledDrainChannel != 0u))
+        throw ps2x::StateError("IPU command or stalled DMA in progress");
     if (a.loading())
     {
+        m_ipu.reset();
+        m_toIpuLastTag = false;
+        m_stalledDrainChannel = 0u;
         // VU code changed under any cache built from it: let lifted VU1 / interpreters look again.
         markVU0CodeModified();
         markVU1CodeModified();

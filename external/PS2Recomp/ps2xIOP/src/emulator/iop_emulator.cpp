@@ -4,6 +4,7 @@
 #include "iop_emulator.h"
 #include "ps2x/iop/iop_subsystem.h" // kIopHostClockPollEeCycles
 #include "imports/iop_cdvd.h"
+#include "imports/iop_dmacman.h"
 #include "core/iop_cpu.h"
 #include "imports/iop_heaplib.h"
 #include "imports/iop_imports.h"
@@ -23,6 +24,7 @@
 #include "ps2x/iop/iop_native.h"
 
 #include <algorithm>
+#include <functional>
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
@@ -72,12 +74,12 @@ namespace ps2x::iop::detail
         constexpr uint32_t kCallStackSize = 0x2000u;
         constexpr uint32_t kCallStackCapacity = (kCallStackLimit - kCallStackBase) / kCallStackSize;
         constexpr uint64_t kCdvdCompletionCycles = 128u;
-        constexpr uint64_t kIopClockHz = 36'864'000u;
         // DW5XL: generated EE code accounts 32 cycles per checkpoint. Reading the host clock and
         // running an IOP scheduler pass at each one cost more than the IOP work itself, so the
         // host-clocked IOP catches up once per this many EE cycles (~14 us of PS2 time).
         constexpr uint64_t kHostClockPollEeCycles = kIopHostClockPollEeCycles;
         constexpr uint64_t kNanosecondsPerSecond = 1'000'000'000u;
+        constexpr uint64_t kSifDmaCompletionCycles = 128u;
 
         uint32_t physicalAddress(uint32_t address)
         {
@@ -117,6 +119,7 @@ namespace ps2x::iop::detail
             uint32_t entry = 0;
             uint32_t gp = 0;
             bool resident = false;
+            bool reserved = false;
         };
 
         struct GuestCallback
@@ -143,6 +146,7 @@ namespace ps2x::iop::detail
               stdio(host, memory),
               heaplib(memory),
               intrman(memory),
+              dmacman(memory),
               timrman(),
               ioman(memory),
               cpuCore(memory),
@@ -151,26 +155,18 @@ namespace ps2x::iop::detail
         {
             memory.spu2().setPcmCallback([this](std::span<const int16_t> samples)
             {
-                host.audioSamples(samples);
+                host.audioOutput(samples.data(), samples.size() / 2u);
             });
             memory.spu2().setIrqCallback([this] { pendingSoundInterrupt = true; });
             memory.spu2().setKeyOnCallback([this] { return host.wantsSpu2KeyOns(); },
                                            [this](const Spu2KeyOn &keyOn) { host.spu2KeyOn(keyOn); });
-            kernel.setHostWaitPump([this]
-            {
-                // Only for a top-level host call (an RPC server function); never re-enter the scheduler.
-                if (inRunCycles || callDepth != 1u)
-                    return false;
-                const uint64_t before = totalInstructions;
-                runCycles(kDefaultSlice * 16u);
-                return totalInstructions != before; // false: no IOP thread ran in this slice
-            });
             reset();
         }
 
         void reset()
         {
             memory.reset();
+            attachMemoryCard();
             kernel.reset();
             modules.clear();
             activeNative.clear(); // issue 009 v4.5 (memory.reset() cleared the code map)
@@ -182,9 +178,9 @@ namespace ps2x::iop::detail
             timrman.reset();
             ioman.reset();
             pendingDmaInterrupts.clear();
+            earliestDmaInterrupt = UINT64_MAX;
             pendingGuestCallbacks.clear();
             nextModuleId = 1;
-            moduleCursor = kModuleLoadBase;
             totalCycles = 0;
             soundCycles = 0;
             pendingSoundInterrupt = false;
@@ -241,11 +237,24 @@ namespace ps2x::iop::detail
             schedulePendingDma();
         }
 
+        void attachMemoryCard()
+        {
+            // Slot 1 is a raw card image next to the folder the HLE memory card services use.
+            memory.connectSio2(host.emulatesSio2());
+            const std::string root = memory.sio2Connected() ? host.hostPath(HostPathKind::MemoryCardRoot) : std::string{};
+            if (root.empty())
+                return;
+            (void)memory.attachMemoryCard(0, root + ".ps2");
+        }
+
         void schedulePendingDma()
         {
-            if (const auto dma = memory.takeDmaStart())
+            if (!memory.hasDmaStart())
+                return;
+            while (const auto dma = memory.takeDmaStart())
             {
                 pendingDmaInterrupts[dma->irq] = totalCycles + dma->delayCycles;
+                earliestDmaInterrupt = std::min(earliestDmaInterrupt, totalCycles + dma->delayCycles);
                 if (libsdTrace()) // DW5XL-DEBUG
                     std::fprintf(stderr, "[dw5xl:iopdma] start irq=0x%x at=%llu due=%llu\n", dma->irq,
                                  (unsigned long long)totalCycles, (unsigned long long)(totalCycles + dma->delayCycles));
@@ -396,6 +405,9 @@ namespace ps2x::iop::detail
             if (iequals(call.library, "loadcore") && loadcore.dispatchImport(call.ordinal, cpu))
                 return ImportDisposition::Handled;
 
+            if (!kernel.inThread() && callDepth > 0u)
+                waitOutsideThread(call.library, call.ordinal, cpu);
+
             if (iequals(call.library, "thbase") || iequals(call.library, "threadman"))
             {
                 return kernel.dispatchThreadImport(call.ordinal, cpu, totalCycles)
@@ -434,6 +446,14 @@ namespace ps2x::iop::detail
                     secrMcDevIdHandler = {a0, cpu.gpr[28]};
                     setV0(0);
                     return ImportDisposition::Handled;
+                case 6: // SecrAuthCard(port, slot, cnum)
+                    // Without the ROM's MagicGate keys the handshake cannot be replayed; the emulated
+                    // card is genuine by construction, so report it authenticated as the BIOS would.
+                    setV0(1);
+                    return ImportDisposition::Handled;
+                case 7: // SecrResetAuthCard
+                    setV0(0);
+                    return ImportDisposition::Handled;
                 default:
                     break;
                 }
@@ -446,6 +466,20 @@ namespace ps2x::iop::detail
             }
             if (iequals(call.library, "ioman") && ioman.dispatchImport(call.ordinal, cpu, *this))
                 return ImportDisposition::Handled;
+            if (iequals(call.library, "sifman") && call.ordinal == 32u)
+            {
+                // sceSifSetDmaIntr(transfers, count, callback, argument): the copy is sceSifSetDma's,
+                // and completion runs the callback as the SIF0 DMA interrupt would.
+                const uint32_t callback = cpu.gpr[6];
+                const uint32_t argument = cpu.gpr[7];
+                (void)rpc.dispatchSifManImport(7u, cpu);
+                if (cpu.gpr[2] != 0u && callback != 0u)
+                {
+                    pendingGuestCallbacks.emplace(totalCycles + kSifDmaCompletionCycles,
+                                                  ScheduledGuestCallback{callback, cpu.gpr[28], argument});
+                }
+                return ImportDisposition::Handled;
+            }
             if (iequals(call.library, "sifman"))
             {
                 return rpc.dispatchSifManImport(call.ordinal, cpu)
@@ -456,9 +490,10 @@ namespace ps2x::iop::detail
                 return ImportDisposition::Handled;
             if (iequals(call.library, "timrman") && timrman.dispatchImport(call.ordinal, cpu, totalCycles))
                 return ImportDisposition::Handled;
-            if (iequals(call.library, "dmacman"))
+            if (iequals(call.library, "dmacman") && dmacman.dispatchImport(call.ordinal, cpu))
             {
-                setV0(0);
+                // A started channel (SIO2, SPU) queues its completion here, before the caller resumes.
+                schedulePendingDma();
                 return ImportDisposition::Handled;
             }
             if (iequals(call.library, "stdio") && stdio.dispatchImport(call.ordinal, cpu))
@@ -514,34 +549,39 @@ namespace ps2x::iop::detail
             if (checkInterrupt(cpu))
                 return true;
 
-            if (const auto import = imports.decode(cpu.pc))
+            // Import stubs are 'jr ra' followed by the ordinal; skip the registry for every other instruction.
+            constexpr uint32_t kJrRa = 0x03E00008u;
+            if (memory.read32(cpu.pc) == kJrRa)
             {
-                if (replayImport && replayImport->valid && replayImport->stubPc == cpu.pc)
+                if (const auto import = imports.decode(cpu.pc))
                 {
-                    // Issue 009 v4.5 check mode: the native run made this call; take its result instead of calling again.
-                    replayImportAtSameCount = totalCycles == replayImport->beforeCycles &&
-                                              totalInstructions == replayImport->beforeInstructions;
-                    cpu = replayImport->after;
-                    totalCycles = replayImport->cycles;
-                    totalInstructions = replayImport->instructions;
-                    for (const ImportRecord::Bytes &bytes : replayImport->writes)
+                    if (replayImport && replayImport->valid && replayImport->stubPc == cpu.pc)
                     {
-                        std::memcpy(memory.ramData() + bytes.address, bytes.data.data(), bytes.data.size());
-                        std::memcpy(memory.ownedData() + bytes.address, bytes.owned.data(), bytes.owned.size());
+                        // Issue 009 v4.5 check mode: the native run made this call; take its result instead of calling again.
+                        replayImportAtSameCount = totalCycles == replayImport->beforeCycles &&
+                                                  totalInstructions == replayImport->beforeInstructions;
+                        cpu = replayImport->after;
+                        totalCycles = replayImport->cycles;
+                        totalInstructions = replayImport->instructions;
+                        for (const ImportRecord::Bytes &bytes : replayImport->writes)
+                        {
+                            std::memcpy(memory.ramData() + bytes.address, bytes.data.data(), bytes.data.size());
+                            std::memcpy(memory.ownedData() + bytes.address, bytes.owned.data(), bytes.owned.size());
+                        }
+                        replayImport = nullptr;
+                        replayImportUsed = true;
+                        return !cpu.stopped;
                     }
-                    replayImport = nullptr;
-                    replayImportUsed = true;
+                    const ImportDisposition disposition = dispatchImport(*import, cpu);
+                    ++totalInstructions;
+                    ++totalCycles;
+                    interpretedInstructions += !verifyReplaying; // issue 009 v4.5 statistics
+                    if (disposition == ImportDisposition::JumpToGuest)
+                        return true;
+                    cpu.pc = cpu.gpr[31];
+                    cpu.branchPending = false;
                     return !cpu.stopped;
                 }
-                const ImportDisposition disposition = dispatchImport(*import, cpu);
-                ++totalInstructions;
-                ++totalCycles;
-                interpretedInstructions += !verifyReplaying; // issue 009 v4.5 statistics
-                if (disposition == ImportDisposition::JumpToGuest)
-                    return true;
-                cpu.pc = cpu.gpr[31];
-                cpu.branchPending = false;
-                return !cpu.stopped;
             }
 
             const bool running = cpuCore.executeInstruction(cpu);
@@ -1100,7 +1140,7 @@ namespace ps2x::iop::detail
                 if (tryNative(cpu, instructionBudget - (totalInstructions - start), nextTimerCheck) == 0u && !step(cpu))
                     break;
                 serviceSoundInterrupt();
-                if (!servicingDmaInterrupts && !pendingDmaInterrupts.empty())
+                if (!servicingDmaInterrupts && totalCycles >= earliestDmaInterrupt)
                     servicePendingDmaInterrupts();
                 if (!servicingGuestCallbacks && !pendingGuestCallbacks.empty())
                     servicePendingGuestCallbacks();
@@ -1189,10 +1229,12 @@ namespace ps2x::iop::detail
             servicingDmaInterrupts = true;
 
             std::vector<int> completed;
+            earliestDmaInterrupt = UINT64_MAX;
             for (auto it = pendingDmaInterrupts.begin(); it != pendingDmaInterrupts.end();)
             {
                 if (it->second > totalCycles)
                 {
+                    earliestDmaInterrupt = std::min(earliestDmaInterrupt, it->second);
                     ++it;
                     continue;
                 }
@@ -1203,7 +1245,7 @@ namespace ps2x::iop::detail
             {
                 for (const int irq : completed)
                 {
-                    if (!memory.soundDmaActive(irq))
+                    if (IopMemory::isSoundDma(irq) && !memory.soundDmaActive(irq))
                     {
                         if (libsdTrace()) // DW5XL-DEBUG
                             std::fprintf(stderr, "[dw5xl:iopdma] skip inactive irq=0x%x\n", irq);
@@ -1346,14 +1388,95 @@ namespace ps2x::iop::detail
             }
         }
 
+        // RPC handlers run synchronously, outside any IOP thread, so a blocking wait cannot park them. The
+        // real server thread would sleep while the rest of the IOP keeps running, so do exactly that here:
+        // run other threads, timers and interrupts until the wait can be satisfied.
+        void waitOutsideThread(std::string_view library, uint16_t ordinal, const CpuState &cpu)
+        {
+            // DW5XL: only for a top-level host call (an RPC server or a module's start function), never from an
+            // interrupt or callback inside the scheduler.
+            if (inRunCycles || callDepth != 1u)
+                return;
+            constexpr uint64_t kSliceCycles = kDefaultSlice * 16u;
+            // DW5XL (issue 004): give up after ~110 ms of IOP time, or once no IOP thread has run for ~3.5 ms (all
+            // blocked, e.g. on the EE, which cannot answer while its thread is in here); then fall back to not
+            // blocking. A second, as upstream waits, would put the host-clocked IOP and its sound that far ahead.
+            constexpr uint64_t kGiveUpCycles = 1024u * kSliceCycles;
+            constexpr uint32_t kMaxIdleSlices = 32u;
+            std::function<bool()> ready;
+            uint64_t wakeCycle = 0u;
+            if (iequals(library, "thevent") && ordinal == 10u) // WaitEventFlag
+                ready = [&, id = static_cast<int>(cpu.gpr[4]), bits = cpu.gpr[5], mode = cpu.gpr[6]]()
+                { return kernel.eventFlagReady(id, bits, mode); };
+            else if (iequals(library, "thsemap") && ordinal == 8u) // WaitSema
+                ready = [&, id = static_cast<int>(cpu.gpr[4])]()
+                { return kernel.semaphoreReady(id); };
+            else if ((iequals(library, "thbase") || iequals(library, "threadman")) && ordinal == 33u) // DelayThread
+            {
+                wakeCycle = totalCycles + (static_cast<uint64_t>(cpu.gpr[4]) * kIopClockHz + 999'999ull) / 1'000'000ull;
+                ready = [&]()
+                { return totalCycles >= wakeCycle; };
+            }
+            else
+                return;
+
+            // The waiting handler's instruction budget must not be spent by the code that runs meanwhile.
+            const uint64_t instructionsBefore = totalInstructions;
+            const uint64_t giveUp = totalCycles + kGiveUpCycles;
+            if (wakeCycle != 0u) // a delay ends by itself
+                while (!ready())
+                    runCycles(std::min(kSliceCycles, std::max<uint64_t>(wakeCycle - totalCycles, 1u)));
+            for (uint32_t idle = 0u; !ready() && totalCycles < giveUp && idle < kMaxIdleSlices;)
+            {
+                const uint64_t before = totalInstructions;
+                runCycles(kSliceCycles);
+                idle = totalInstructions != before ? 0u : idle + 1u;
+            }
+            totalInstructions = instructionsBefore;
+        }
+
+        // The handler stands in for the server's own thread, which only gets the CPU once every ready
+        // thread that outranks it has blocked. Running it at once lets a stop request tear down objects
+        // a more urgent thread is still iterating (CRI's PSM thread then calls through a freed vtable).
+        RpcResult handleRpc(const RpcRequest &request)
+        {
+            const int priority = rpc.serverPriority(request.sid);
+            // The request arrives as a SIF interrupt, so a thread stopped inside CpuSuspendIntr also keeps the
+            // server out until it re-enables interrupts, whatever its priority.
+            const auto mustWait = [&]()
+            { return kernel.hasCriticalSectionInProgress() || (priority >= 0 && kernel.hasReadyAtOrAbove(priority)); };
+            constexpr uint64_t kSliceCycles = 2048u;
+            const uint64_t giveUp = totalCycles + kIopClockHz; // a busy-looping thread must not hang the EE
+            while (mustWait() && totalCycles < giveUp)
+                runCycles(kSliceCycles);
+            return rpc.handleRpc(request, *this);
+        }
+
+        // Disc modules are loaded from anonymous buffers; their export table names what they are.
+        std::string exportedLibraryName(const Module &module) const
+        {
+            constexpr uint32_t kExportMagic = 0x41C00000u;
+            for (uint32_t address = module.base; address + 20u <= module.base + module.size; address += 4u)
+            {
+                if (memory.read32(address) != kExportMagic)
+                    continue;
+                std::string name;
+                for (uint32_t i = 0; i < 8u; ++i)
+                {
+                    const char c = static_cast<char>(memory.read8(address + 12u + i));
+                    if (c == '\0')
+                        break;
+                    name.push_back(c);
+                }
+                return name;
+            }
+            return {};
+        }
+
         ModuleLoadResult loadImage(std::string path, std::span<const uint8_t> image, const void *arguments, uint32_t argumentSize)
         {
             ModuleLoadResult result{true, -1, -1};
-            const IopImageLoadResult loaded = IopModuleLoader::load(image, memory, moduleCursor);
-            moduleCursor = loaded.nextModuleCursor;
-            if (moduleCursor > IopMemory::HeapBase) // DW5XL: modules must stay below the sysmem heap
-                std::fprintf(stderr, "[dw5xl:iop] WARNING module cursor 0x%x overlaps heap base 0x%x\n",
-                             moduleCursor, IopMemory::HeapBase);
+            const IopImageLoadResult loaded = IopModuleLoader::load(image, memory);
             if (!loaded)
             {
                 if (loaded.error == IopImageLoadError::InvalidElf)
@@ -1364,6 +1487,7 @@ namespace ps2x::iop::detail
             }
             if (!loaded.relocationsComplete)
                 log(LogLevel::Warning, "[IOP] one or more IRX relocations were unsupported");
+            imports.forgetDecodedStubs();
 
             activateNative(loaded.base, loaded.size); // issue 009 v4.5: before its start code runs
 
@@ -1376,18 +1500,25 @@ namespace ps2x::iop::detail
             module.size = loaded.size;
             module.entry = loaded.entry;
             module.gp = loaded.gp;
+            module.reserved = loaded.reserved;
 
-            uint32_t args = 0u;
-            if (arguments && argumentSize)
+            // Module entries take (argc, argv); drivers such as CRI ADX read their configuration
+            // ("spucore=1", thread priorities) from argv and silently fall back to defaults otherwise.
+            const std::span<const uint8_t> rawArguments(static_cast<const uint8_t *>(arguments),
+                                                        arguments ? argumentSize : 0u);
+            uint32_t argc = 0u;
+            const size_t argvBytes = IopModuleLoader::buildStartArguments(module.name, rawArguments, 0u, argc).size();
+            uint32_t args = allocate(static_cast<uint32_t>(argvBytes), 16u);
+            if (args)
             {
-                args = allocate(argumentSize + 1u, 16u);
-                if (args)
-                {
-                    writeRam(args, arguments, argumentSize);
-                    write8(args + argumentSize, 0u);
-                }
+                const std::vector<uint8_t> argv = IopModuleLoader::buildStartArguments(module.name, rawArguments, args, argc);
+                writeRam(args, argv.data(), argv.size());
             }
-            const uint32_t startResult = callFunction(module.entry, argumentSize, args, 0u, 0u, module.gp);
+            else
+            {
+                argc = 0u;
+            }
+            const uint32_t startResult = callFunction(module.entry, argc, args, 0u, 0u, module.gp);
             if (args)
                 freeAllocation(args);
             module.resident = startResult == 0u || startResult == 2u;
@@ -1400,6 +1531,15 @@ namespace ps2x::iop::detail
                 << " entry=0x" << std::hex << modules[result.moduleId].entry
                 << " base=0x" << modules[result.moduleId].base
                 << " start=" << std::dec << result.startResult;
+            if (const std::string library = exportedLibraryName(modules[result.moduleId]); !library.empty())
+                out << " exports=" << library;
+            if (argc > 1u)
+            {
+                out << " args=\"";
+                for (const uint8_t c : rawArguments)
+                    out << (c == 0u ? ' ' : static_cast<char>(c));
+                out << '"';
+            }
             log(LogLevel::Info, out.str());
             return result;
         }
@@ -1418,8 +1558,16 @@ namespace ps2x::iop::detail
         ModuleLoadResult loadModuleBuffer(uint32_t guestAddress, const void *arguments, uint32_t argumentSize)
         {
             std::vector<uint8_t> image;
-            if (!IopModuleLoader::readElfFromGuest(host, guestAddress, image))
+            // sceSifLoadModuleBuffer takes an IOP address the EE filled with sceSifSetDma;
+            // EE memory remains a fallback for hosts that stage the image there.
+            if (!IopModuleLoader::readElfFromIopRam(memory, guestAddress, image) &&
+                !IopModuleLoader::readElfFromGuest(host, guestAddress, image))
+            {
+                std::ostringstream out;
+                out << "[IOP] no ELF image at buffer 0x" << std::hex << guestAddress << " in IOP or EE memory";
+                log(LogLevel::Warning, out.str());
                 return {true, -1, -1};
+            }
             std::ostringstream tag;
             tag << "buffer@0x" << std::hex << guestAddress;
             return loadImage(tag.str(), image, arguments, argumentSize);
@@ -1435,6 +1583,8 @@ namespace ps2x::iop::detail
             kernel.terminateThreadsInRange(it->second.base, it->second.size);
             rpc.removeServersInRange(it->second.base, it->second.size);
             imports.eraseRange(it->second.base, it->second.size);
+            if (it->second.reserved)
+                (void)memory.freeAllocation(it->second.base);
             modules.erase(it);
             kernel.cleanupDeadThreads();
             if (result)
@@ -1453,6 +1603,7 @@ namespace ps2x::iop::detail
         IopStdio stdio;
         IopHeaplib heaplib;
         IopIntrman intrman;
+        IopDmacman dmacman;
         IopTimrman timrman;
         IopIoman ioman;
         IopCpuCore cpuCore;
@@ -1460,9 +1611,10 @@ namespace ps2x::iop::detail
         IopLoadcore loadcore;
         std::map<int, Module> modules;
         std::map<int, uint64_t> pendingDmaInterrupts;
+        // Never later than the earliest entry above, so the per-instruction check can skip the map walk.
+        uint64_t earliestDmaInterrupt = UINT64_MAX;
         std::multimap<uint64_t, ScheduledGuestCallback> pendingGuestCallbacks;
         uint32_t nextModuleId = 1;
-        uint32_t moduleCursor = kModuleLoadBase;
         uint64_t totalCycles = 0;
         uint64_t soundCycles = 0;
         bool pendingSoundInterrupt = false;
@@ -1511,6 +1663,17 @@ namespace ps2x::iop::detail
         return m_impl->stopModule(moduleId, result);
     }
 
+    int32_t IopEmulator::findModuleByAddress(uint32_t address) const noexcept
+    {
+        const uint32_t phys = address & 0x1FFFFFFFu;
+        for (const auto &[id, module] : m_impl->modules)
+        {
+            if (phys >= module.base && phys - module.base < module.size)
+                return id;
+        }
+        return -1;
+    }
+
     void IopEmulator::runEeCycles(uint64_t eeCycles) noexcept
     {
         if (m_impl->hostClockEpochNs)
@@ -1535,7 +1698,7 @@ namespace ps2x::iop::detail
 
     RpcResult IopEmulator::handleRpc(const RpcRequest &request)
     {
-        return m_impl->rpc.handleRpc(request, *m_impl);
+        return m_impl->handleRpc(request);
     }
 
     uint64_t IopEmulator::startRpc(const RpcRequest &request)
@@ -1664,6 +1827,14 @@ namespace ps2x::iop::detail
             x.value(m.gp);
             x.value(m.resident);
         });
+        if (a.loading())
+            for (auto &[id, module] : e.modules)
+            {
+                // States of builds that kept modules outside the heap's list have no block for them.
+                const auto block = e.memory.allocationContaining(module.base);
+                module.reserved = block ? block->address == module.base
+                                        : e.memory.allocate(module.size, 4u, module.base) == module.base;
+            }
         a.podMap(e.pendingDmaInterrupts);
         struct PendingCallback { uint64_t cycle; Impl::ScheduledGuestCallback callback; };
         std::vector<PendingCallback> callbacks;
@@ -1671,7 +1842,11 @@ namespace ps2x::iop::detail
             callbacks.push_back({cycle, callback});
         a.vector(callbacks);
         a.value(e.nextModuleId);
-        a.value(e.moduleCursor);
+        uint32_t moduleCursor = kModuleLoadBase; // where builds before the shared heap put the next module
+        for (const auto &[id, module] : e.modules)
+            if (module.base < IopMemory::HeapPreferred)
+                moduleCursor = std::max(moduleCursor, module.base + module.size);
+        a.value(moduleCursor);
         a.value(e.totalCycles);
         a.value(e.soundCycles);
         a.value(e.pendingSoundInterrupt);
@@ -1687,6 +1862,10 @@ namespace ps2x::iop::detail
             e.pendingGuestCallbacks.clear();
             for (const PendingCallback &p : callbacks)
                 e.pendingGuestCallbacks.emplace(p.cycle, p.callback);
+            e.earliestDmaInterrupt = UINT64_MAX;
+            for (const auto &[irq, due] : e.pendingDmaInterrupts)
+                e.earliestDmaInterrupt = std::min(e.earliestDmaInterrupt, due);
+            e.imports.forgetDecodedStubs();
             e.hostClockEpochNs.reset(); // the IOP clock restarts from the restored cycle count
             e.hostClockLastNs = 0u;
             e.rebuildNative(); // issue 009 v4.5: the restored RAM decides which modules run native

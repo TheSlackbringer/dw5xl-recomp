@@ -61,13 +61,14 @@ public:
                       uint32_t function,
                       ps2x::iop::GuestBuffer send,
                       ps2x::iop::GuestBuffer receive) override;
-    void audioSamples(std::span<const int16_t> stereo48k) override;
+    void audioOutput(const int16_t *samples, size_t frames) override;
     bool wantsSpu2KeyOns() const override;
     void spu2KeyOn(const ps2x::iop::Spu2KeyOn &keyOn) override;
     std::optional<uint64_t> monotonicNanoseconds() const noexcept override;
     std::optional<bool> readMappedCdSectors(uint32_t lsn, uint32_t sectors,
                                           void *destination, size_t size) override;
 
+    bool emulatesSio2() const override { return false; } // pads and memory cards are ours
     std::string hostPath(ps2x::iop::HostPathKind kind) const override;
     std::string translateGuestPath(std::string_view path) const override;
     uint64_t openHostFile(std::string_view path) override;

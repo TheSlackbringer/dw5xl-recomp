@@ -257,8 +257,10 @@ namespace dw5xl::ioplift
                 const char *merge = op == 0x22
                     ? "(o_ & kLwlMask[a_ & 3u]) | (m_ << kLwlShift[a_ & 3u])"
                     : "(o_ & kLwrMask[a_ & 3u]) | (m_ >> kLwrShift[a_ & 3u])";
+                // As the interpreter: a value of this register still in its load delay slot is what the bytes merge into.
+                const std::string merged = rt == 0u ? T : "(pl && plr == " + std::to_string(rt) + "u ? plv : " + T + ")";
                 p.code = "{ " + address + " const uint32_t p_ = (a_ & ~3u) & 0x1FFFFFFFu; " + ram(4) +
-                         " uint32_t m_; std::memcpy(&m_, ram + p_, 4); const uint32_t o_ = " + T + "; " +
+                         " uint32_t m_; std::memcpy(&m_, ram + p_, 4); const uint32_t o_ = " + merged + "; " +
                          load(rt, merge) + " }";
                 return p;
             }

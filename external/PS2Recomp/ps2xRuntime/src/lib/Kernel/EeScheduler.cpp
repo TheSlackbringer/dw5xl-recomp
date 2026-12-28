@@ -192,6 +192,7 @@ void EeScheduler::reset(uint8_t *rdram, const R5900Context &mainContext)
     m_insideInterrupt = false;
     m_pendingEeTimerInterrupts = 0u;
     m_eeCycle = 0u;
+    m_iopPendingEeCycles = 0u;
     m_sliceEndCycle = kDefaultTimeSliceCycles;
     m_stopRequested.store(false, std::memory_order_release);
     m_checkpointPending.store(false, std::memory_order_release);
@@ -396,6 +397,11 @@ void EeScheduler::run()
                 }
                 continue;
             }
+            // Returning from the entry point is a normal exit, but a null call or corrupt $ra lands here too.
+            if (running->id > 0)
+                std::cerr << "[EeScheduler] thread " << running->id << " reached pc=0 from branch_pc=0x" << std::hex
+                      << context.branch_pc << " ra=0x" << getRegU32(&context, 31) << std::dec
+                      << "; treating as thread exit" << std::endl;
             makeDormant(*running);
             m_currentThreadId = 0;
             copyMainContextToRuntime();
@@ -582,7 +588,11 @@ namespace
 
 bool EeScheduler::checkpointDue(uint32_t cycles) noexcept
 {
-    accountCycles(cycles);
+    advanceGuestCycles(cycles);
+    if (m_iopPendingEeCycles >= kIopBatchEeCycles)
+    {
+        flushIopCycles();
+    }
 
     if (m_checkpointPending.load(std::memory_order_acquire) ||
         m_stopRequested.load(std::memory_order_acquire))
@@ -634,14 +644,31 @@ bool EeScheduler::checkpointDue(uint32_t cycles) noexcept
 
 void EeScheduler::accountCycles(uint32_t cycles) noexcept
 {
+    advanceGuestCycles(cycles);
+    flushIopCycles();
+}
+
+void EeScheduler::advanceGuestCycles(uint32_t cycles) noexcept
+{
     const uint64_t elapsed = std::max<uint64_t>(1u, cycles);
     m_eeCycle += elapsed;
     m_pendingEeTimerInterrupts |= m_runtime.memory().advanceEeTimers(elapsed);
-    m_runtime.advanceIopEeCycles(elapsed);
+    m_iopPendingEeCycles += elapsed;
     if (m_pendingEeTimerInterrupts != 0u)
     {
         m_checkpointPending.store(true, std::memory_order_release);
     }
+}
+
+void EeScheduler::flushIopCycles() noexcept
+{
+    if (m_iopPendingEeCycles == 0u)
+    {
+        return;
+    }
+    const uint64_t pending = m_iopPendingEeCycles;
+    m_iopPendingEeCycles = 0u;
+    m_runtime.advanceIopEeCycles(pending);
 }
 
 bool EeScheduler::isExecutingGuest() const noexcept
@@ -3143,6 +3170,8 @@ void EeScheduler::serializeState(ps2x::StateArchive &a)
     a.value(m_insideInterrupt);
     a.value(m_pendingEeTimerInterrupts);
     a.value(m_eeCycle);
+    if (a.loading())
+        m_iopPendingEeCycles = 0u; // time since the IOP's last batch; the state's IOP has its own clock
     a.value(m_sliceEndCycle);
     a.deque(m_events); // empty at a quiet point
     // Deadlines: guest cycles only. The host (wall-clock) deadline is re-derived on load from the cycles still to
