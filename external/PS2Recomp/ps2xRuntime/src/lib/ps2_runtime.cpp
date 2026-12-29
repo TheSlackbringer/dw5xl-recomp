@@ -1276,8 +1276,8 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
     s_lastPreferred = usedPreferredDisplaySource;
     s_lastUploadedGeneration = generation;
 
-    // 4x output is at most four times the native framebuffer in each direction.
-    const uint32_t copyWidth = std::min<uint32_t>(width, FB_WIDTH * 4u);
+    // Output is at most four times the native framebuffer in each direction; the 4K trial (issue 055) has eight columns.
+    const uint32_t copyWidth = std::min<uint32_t>(width, FB_WIDTH * 8u);
     const uint32_t copyHeight = std::min<uint32_t>(height, FB_HEIGHT * 4u);
     const uint32_t texWidth = std::max<uint32_t>(FB_WIDTH, copyWidth);
     const uint32_t texHeight = std::max<uint32_t>(FB_HEIGHT, copyHeight);
