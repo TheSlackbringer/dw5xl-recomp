@@ -14,6 +14,7 @@ public:
     void Reset() override;
     void SerializeState(ps2x::StateArchive &archive) override; // DW5XL (issue 027)
     void Submit(const GSPrimitiveBatch &) override;
+    void SubmitPacked(const GSDrawState &, uint64_t uv, const uint8_t *data, uint32_t vertices, uint32_t draws);
     void LoadClut(const GSTex0Reg &, const GSTexClutReg &) override;
     void BeginTransfer(const GSTransferCommand &) override;
     void UploadImage(const uint8_t *, uint32_t) override;

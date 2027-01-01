@@ -989,6 +989,73 @@ void GS::resetGifInput()
     m_gifPathStates = {};
 }
 
+// Set by the Vulkan backend. Without data: whether the backend takes such runs.
+bool (*g_dw5xlSubmitPacked)(GSRasterBackend *, const GSDrawState &, uint64_t, const uint8_t *, uint32_t, uint32_t) = nullptr;
+
+namespace
+{
+    template <typename T>
+    bool sameBytes(const T &a, const T &b)
+    {
+        // memcmp without the call: these are compared for every triangle.
+        static_assert(sizeof(T) % 8u == 0u && std::is_trivially_copyable_v<T>);
+        const auto *x = reinterpret_cast<const unsigned char *>(&a);
+        const auto *y = reinterpret_cast<const unsigned char *>(&b);
+        uint64_t diff = 0;
+        for (size_t i = 0; i < sizeof(T); i += 8u)
+        {
+            uint64_t p, q;
+            __builtin_memcpy(&p, x + i, 8u);
+            __builtin_memcpy(&q, y + i, 8u);
+            diff |= p ^ q;
+        }
+        return diff == 0;
+    }
+
+    // Draws come in long runs with the same state. The batch of the previous draw is kept, and only its vertices are
+    // replaced while every register that feeds the draw state still holds the same value.
+    struct DrawStateRest
+    {
+        GSPrimReg prim; GSTexaReg texa; GSTexClutReg texclut; bool pabe; uint8_t fogR, fogG, fogB;
+        uint64_t scanmsk, dimx, dthe, colclamp;
+
+        bool same(const DrawStateRest &o) const
+        {
+            return prim.type == o.prim.type && prim.iip == o.prim.iip && prim.tme == o.prim.tme && prim.fge == o.prim.fge &&
+                   prim.abe == o.prim.abe && prim.aa1 == o.prim.aa1 && prim.fst == o.prim.fst && prim.ctxt == o.prim.ctxt &&
+                   prim.fix == o.prim.fix && texa.ta0 == o.texa.ta0 && texa.aem == o.texa.aem && texa.ta1 == o.texa.ta1 &&
+                   texclut.cbw == o.texclut.cbw && texclut.cou == o.texclut.cou && texclut.cov == o.texclut.cov &&
+                   pabe == o.pabe && fogR == o.fogR && fogG == o.fogG && fogB == o.fogB &&
+                   scanmsk == o.scanmsk && dimx == o.dimx && dthe == o.dthe && colclamp == o.colclamp;
+        }
+    };
+
+    template <typename Build>
+    const GSPrimitiveBatch &drawBatchFor(const GS &gs, const GSContext &context, const DrawStateRest &rest,
+                                         const GSVertex *queue, int count, Build build)
+    {
+        static_assert(std::is_trivially_copyable_v<GSContext>);
+        // Draws run on one thread at a time (m_stateMutex), but not always on the same one.
+        thread_local const GS *owner = nullptr;
+        thread_local GSContext lastContext;
+        thread_local DrawStateRest lastRest;
+        thread_local GSPrimitiveBatch batch;
+        // Bytewise: unequal padding only costs a rebuild.
+        if (owner != &gs || !rest.same(lastRest) || !sameBytes(lastContext, context))
+        {
+            batch = build();
+            std::memcpy(&lastContext, &context, sizeof context);
+            lastRest = rest;
+            owner = &gs;
+            return batch;
+        }
+        batch.vertexCount = static_cast<uint8_t>(std::min(count, 3));
+        for (int i = 0; i < batch.vertexCount; ++i)
+            batch.vertices[static_cast<size_t>(i)] = queue[i];
+        return batch;
+    }
+}
+
 void GS::processGIFPacket(const uint8_t *data, uint32_t sizeBytes)
 {
     std::lock_guard<std::recursive_mutex> lock(m_stateMutex);
@@ -1086,12 +1153,79 @@ void GS::processGIFPacket(const uint8_t *data, uint32_t sizeBytes)
 
         if (st.flg == GIF_FMT_PACKED)
         {
+            // Nearly every vertex the game draws comes this way: a new list or strip, ST, RGBAQ, XYZF2.
+            if (st.consumed == 0u && st.nreg == 3u && st.regs[0] == 2u && st.regs[1] == 1u && st.regs[2] == 4u &&
+                m_vtxCount == 0 && st.remaining <= (sizeBytes - offset) / 16u &&
+                (m_prim.type == GS_PRIM_TRISTRIP || m_prim.type == GS_PRIM_TRIANGLE) && !GSTrace::enabled() &&
+                m_debugHistoryPaused && g_dw5xlSubmitPacked)
+            {
+                static const bool allowed = std::getenv("PS2X_VBL_DRAW_TRACE") == nullptr;
+                const uint32_t n = st.remaining / 3u;
+                const uint8_t *v = data + offset;
+                const bool strip = m_prim.type == GS_PRIM_TRISTRIP;
+                uint32_t drawn = 0u;
+                bool plain = allowed && g_dw5xlSubmitPacked(m_backend.get(), {}, 0u, nullptr, 0u, 0u);
+                for (uint32_t i = 0u; plain && i < n; ++i)
+                {
+                    uint32_t q;
+                    std::memcpy(&q, v + i * 48u + 8u, 4u);
+                    plain = (q << 1) != 0u; // Q = 0 is replaced below
+                    const bool last = strip ? i >= 2u : i % 3u == 2u;
+                    drawn += last && ((v[i * 48u + 45u] >> 7) & 1u) == 0u;
+                }
+                const GSContext &context = m_ctx[m_prim.ctxt ? 1 : 0];
+                // A textured draw from a buffer drawn earlier is followed vertex by vertex (noteDrawWriteUnlocked).
+                if (plain && m_prim.tme && context.tex0.tbp0 % 32u == 0u && context.tex0.tbp0 / 32u < m_pictureTarget.size() &&
+                    m_pictureTarget[context.tex0.tbp0 / 32u] != 0u)
+                    plain = false;
+                if (plain)
+                {
+                    if (drawn != 0u)
+                    {
+                        const GSPrimitiveBatch &batch = drawBatchFor(*this, context,
+                            DrawStateRest{m_prim, m_texa, m_texclut, m_pabe, m_fogR, m_fogG, m_fogB, m_scanmsk, m_dimx, m_dthe, m_colclamp},
+                            m_vtxQueue, 3, [&] { return buildDrawBatch(3); });
+                        updatePreferredDisplaySourceForDraw(batch);
+                        noteDrawWriteUnlocked(batch.state.context, &batch);
+                        if (m_drawOverlap.overlaps)
+                            m_displayWritesSinceRead += drawn - 1u;
+                        g_dw5xlSubmitPacked(m_backend.get(), batch.state, m_curU | (uint64_t(m_curV) << 16), v, n, drawn);
+                    }
+                    // The vertex queue and the current attributes, as the loop below leaves them.
+                    const uint32_t keep = strip ? std::min(n, 2u) : n % 3u;
+                    const uint32_t from = n - std::min(n, 3u);
+                    const auto queueVertex = [&](int slot, uint64_t lo, uint64_t hi)
+                    {
+                        GSVertex &vtx = m_vtxQueue[slot];
+                        vtx.x = static_cast<float>(lo & 0xFFFFu) / 16.0f;
+                        vtx.y = static_cast<float>((lo >> 32) & 0xFFFFu) / 16.0f;
+                        vtx.z = static_cast<float>((hi >> 4) & 0xFFFFFFu);
+                        vtx.r = m_curR; vtx.g = m_curG; vtx.b = m_curB; vtx.a = m_curA;
+                        vtx.q = m_curQ; vtx.s = m_curS; vtx.t = m_curT;
+                        vtx.u = m_curU; vtx.v = m_curV;
+                        vtx.fog = static_cast<uint8_t>((hi >> 36) & 0xFFu);
+                    };
+                    for (uint32_t i = from; i < n; ++i)
+                        writeRegisterPacked(1u, loadLE64(v + i * 48u + 16u), loadLE64(v + i * 48u + 24u)),
+                        writeRegisterPacked(2u, loadLE64(v + i * 48u), loadLE64(v + i * 48u + 8u)),
+                        queueVertex(i + keep >= n ? int(i + keep - n) : 2, loadLE64(v + i * 48u + 32u), loadLE64(v + i * 48u + 40u));
+                    m_vtxCount = int(keep);
+                    m_vtxIndex += n;
+                    offset += n * 48u;
+                    st.consumed += n * 3u;
+                    st.remaining = 0u;
+                    continue;
+                }
+            }
+            uint32_t regIndex = st.consumed % st.nreg;
             while (st.remaining != 0 && offset + 16 <= sizeBytes)
             {
                 const uint64_t lo = loadLE64(data + offset);
                 const uint64_t hi = loadLE64(data + offset + 8);
                 offset += 16;
-                writeRegisterPacked(st.regs[st.consumed % st.nreg], lo, hi);
+                writeRegisterPacked(st.regs[regIndex], lo, hi);
+                if (++regIndex == st.nreg)
+                    regIndex = 0u;
                 ++st.consumed;
                 --st.remaining;
             }
@@ -1981,7 +2115,9 @@ void GS::vertexKick(bool drawing)
 
     if (drawing && m_backend)
     {
-        GSPrimitiveBatch batch = buildDrawBatch(needed);
+        const GSPrimitiveBatch &batch = drawBatchFor(*this, m_ctx[m_prim.ctxt ? 1 : 0],
+            DrawStateRest{m_prim, m_texa, m_texclut, m_pabe, m_fogR, m_fogG, m_fogB, m_scanmsk, m_dimx, m_dthe, m_colclamp},
+            m_vtxQueue, needed, [&] { return buildDrawBatch(needed); });
         updatePreferredDisplaySourceForDraw(batch);
         noteDrawWriteUnlocked(batch.state.context, &batch); // issue 023 steps 2R, 2K; issue 009 v4.2
         // DW5XL-DEBUG issue 023: PS2X_VBL_DRAW_TRACE=1 counts draws into the displayed frame buffer and elsewhere;
