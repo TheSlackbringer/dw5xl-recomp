@@ -1983,6 +1983,11 @@ namespace
         // registers 0x59..0x5F); keep program order.
         ps2x::device::drainAll(runtime->memory(), ps2x::device::DrainReason::GsDisplayEnv);
         auto &regs = runtime->memory().gs();
+        // Most games send the same values every field: nothing changes, so the GS worker need not have drawn everything.
+        if (regs.pmode == env.pmode && regs.smode2 == env.smode2 && regs.dispfb1 == env.dispfb && regs.display1 == env.display &&
+            regs.dispfb2 == env.dispfb && regs.display2 == env.display && regs.bgcolor == env.bgcolor)
+            return;
+        runtime->gifArbiter().waitIdle();
         regs.pmode = env.pmode;
         regs.smode2 = env.smode2;
         regs.dispfb1 = env.dispfb;

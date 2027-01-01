@@ -55,6 +55,10 @@ struct GSVulkanBackend::Impl
     VulkanGsScanoutState scanoutState;
     std::array<uint64_t, 128> state{};
     std::array<bool, 128> valid{};
+    // The draw state whose registers were last written, while nothing else wrote one of them since.
+    GSDrawState drawn{};
+    bool drawnValid = false;
+    bool drawnAsList = false; // PRIM too, with an empty vertex queue
     GSTransferCommand transfer{};
     GSTransferSnapshot transferState{};
     uint64_t uploadedBytes = 0;
@@ -201,6 +205,7 @@ struct GSVulkanBackend::Impl
             state[index] = bits;
             valid[index] = true;
             dirty = true;
+            drawnValid = false;
         }
     }
     void readSnapshot()
@@ -210,9 +215,29 @@ struct GSVulkanBackend::Impl
         std::memcpy(snapshot.data(), mapped, vramBytes);
         dirty = false;
     }
+    template <typename T>
+    static bool sameBytes(const T &a, const T &b)
+    {
+        // memcmp without the call: these are compared for every triangle.
+        static_assert(sizeof(T) % 8u == 0u && std::is_trivially_copyable_v<T>);
+        const auto *x = reinterpret_cast<const unsigned char *>(&a);
+        const auto *y = reinterpret_cast<const unsigned char *>(&b);
+        uint64_t diff = 0;
+        for (size_t i = 0; i < sizeof(T); i += 8u)
+        {
+            uint64_t p, q;
+            __builtin_memcpy(&p, x + i, 8u);
+            __builtin_memcpy(&q, y + i, 8u);
+            diff |= p ^ q;
+        }
+        return diff == 0;
+    }
     void submit(const GSPrimitiveBatch &b)
     {
         const auto &s = b.state; const auto &c = s.context;
+        // PRIM also empties the vertex queue, which a finished list primitive has already done.
+        if (!(drawnValid && drawnAsList && valid[unsigned(Reg::PRIM)] && sameBytes(drawn, s)))
+        {
         unsigned type = s.prim.type;
         if (type == GS_PRIM_TRISTRIP || type == GS_PRIM_TRIFAN) type = GS_PRIM_TRIANGLE;
         if (type == GS_PRIM_LINESTRIP) type = GS_PRIM_LINE;
@@ -245,19 +270,41 @@ struct GSVulkanBackend::Impl
         reg(Reg::PRIM, type | (uint64_t(p.iip) << 3) | (uint64_t(p.tme) << 4) |
             (uint64_t(p.fge) << 5) | (uint64_t(p.abe) << 6) | (uint64_t(p.aa1) << 7) |
             (uint64_t(p.fst) << 8) | (uint64_t(p.fix) << 10), true);
+            std::memcpy(&drawn, &s, sizeof s);
+            drawnValid = true;
+            drawnAsList = b.vertexCount == (type == GS_PRIM_POINT ? 1u : type == GS_PRIM_TRIANGLE ? 3u : 2u);
+        }
         for (unsigned i = 0; i < b.vertexCount && i < b.vertices.size(); ++i)
         {
             const auto &v = b.vertices[i];
-            reg(Reg::RGBAQ, v.r | (uint64_t(v.g) << 8) | (uint64_t(v.b) << 16) |
-                (uint64_t(v.a) << 24) | (uint64_t(std::bit_cast<uint32_t>(v.q)) << 32), true);
-            reg(Reg::ST, std::bit_cast<uint32_t>(v.s) | (uint64_t(std::bit_cast<uint32_t>(v.t)) << 32), true);
-            reg(Reg::UV, v.u | (uint64_t(v.v) << 16), true);
-            reg(Reg::FOG, uint64_t(v.fog) << 56, true);
             const auto x = uint16_t(int32_t(std::nearbyint(v.x * 16.0f)));
             const auto y = uint16_t(int32_t(std::nearbyint(v.y * 16.0f)));
-            reg(Reg::XYZ2, x | (uint64_t(y) << 16) | (uint64_t(uint32_t(v.z)) << 32), true);
+            gs.draw_vertex(v.r | (uint64_t(v.g) << 8) | (uint64_t(v.b) << 16) |
+                    (uint64_t(v.a) << 24) | (uint64_t(std::bit_cast<uint32_t>(v.q)) << 32),
+                std::bit_cast<uint32_t>(v.s) | (uint64_t(std::bit_cast<uint32_t>(v.t)) << 32),
+                v.u | (uint64_t(v.v) << 16), uint64_t(v.fog) << 56,
+                x | (uint64_t(y) << 16) | (uint64_t(uint32_t(v.z)) << 32));
         }
+        dirty = true;
         ++draws;
+    }
+
+    // A run of PACKED ST, RGBAQ, XYZF2 vertices of a new triangle list or strip.
+    void submitPacked(const GSDrawState &s, uint64_t uv, const uint8_t *data, uint32_t vertices, uint32_t draws_)
+    {
+        if (!(drawnValid && valid[unsigned(Reg::PRIM)] && sameBytes(drawn, s)))
+        {
+            GSPrimitiveBatch b{};
+            std::memcpy(&b.state, &s, sizeof s);
+            submit(b); // the registers only: no vertices
+        }
+        const auto &p = s.prim;
+        gs.draw_packed_stq_rgba_xyzf(uint64_t(p.type) | (uint64_t(p.iip) << 3) | (uint64_t(p.tme) << 4) |
+            (uint64_t(p.fge) << 5) | (uint64_t(p.abe) << 6) | (uint64_t(p.aa1) << 7) |
+            (uint64_t(p.fst) << 8) | (uint64_t(p.fix) << 10), uv, data, vertices);
+        drawnAsList = false;
+        dirty = true;
+        draws += draws_;
     }
 
     void imagePacket(const uint8_t *data, size_t count)
@@ -276,6 +323,23 @@ struct GSVulkanBackend::Impl
         }
     }
 };
+
+extern bool (*g_dw5xlSubmitPacked)(GSRasterBackend *, const GSDrawState &, uint64_t, const uint8_t *, uint32_t, uint32_t);
+void GSVulkanBackend::SubmitPacked(const GSDrawState &s, uint64_t uv, const uint8_t *data, uint32_t vertices, uint32_t draws)
+{
+    auto lock = m_impl->access();
+    m_impl->submitPacked(s, uv, data, vertices, draws);
+}
+static const bool s_registered = [] {
+    g_dw5xlSubmitPacked = [](GSRasterBackend *backend, const GSDrawState &s, uint64_t uv, const uint8_t *data,
+                             uint32_t vertices, uint32_t draws) {
+        auto *vulkan = dynamic_cast<GSVulkanBackend *>(backend);
+        if (vulkan && data)
+            vulkan->SubmitPacked(s, uv, data, vertices, draws);
+        return vulkan != nullptr;
+    };
+    return true;
+}();
 
 GSVulkanBackend::GSVulkanBackend() : m_impl(std::make_unique<Impl>()) {}
 GSVulkanBackend::~GSVulkanBackend() = default;
@@ -579,6 +643,7 @@ void GSVulkanBackend::SerializeState(ps2x::StateArchive &a)
         p.gs.get_register_state() = regs;
         p.gs.get_priv_register_state() = priv;
         p.gs.clobber_register_state();
+        p.drawnValid = false;
         std::memcpy(p.snapshot.data(), vram.data(), vramBytes);
         p.fifoRead = size_t(fifoRead);
         p.scanoutState.reset();

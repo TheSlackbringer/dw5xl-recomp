@@ -1274,8 +1274,9 @@ namespace ps2_stubs
                 const uint32_t clearContext = static_cast<uint32_t>((db.clear0.prim.value >> 9) & 0x1u);
                 const uint32_t clearRgba = static_cast<uint32_t>(db.clear0.rgbaq.value);
                 GS *gs = &runtime->gs();
-                if (!ps2x::device::submitGsCall(runtime->memory(), [gs, clearContext, clearRgba]
-                                                { gs->clearFramebufferContext(clearContext, clearRgba); }))
+                if (!ps2x::device::submitGsCall(runtime->memory(), [runtime, gs, clearContext, clearRgba]
+                                                { runtime->gifArbiter().waitIdle(); // drawn here, not by the GS worker
+                                                  gs->clearFramebufferContext(clearContext, clearRgba); }))
                     gs->clearFramebufferContext(clearContext, clearRgba);
             }
             if (sendsClear)
@@ -1290,8 +1291,9 @@ namespace ps2_stubs
                 const uint32_t clearContext = static_cast<uint32_t>((db.clear1.prim.value >> 9) & 0x1u);
                 const uint32_t clearRgba = static_cast<uint32_t>(db.clear1.rgbaq.value);
                 GS *gs = &runtime->gs();
-                if (!ps2x::device::submitGsCall(runtime->memory(), [gs, clearContext, clearRgba]
-                                                { gs->clearFramebufferContext(clearContext, clearRgba); }))
+                if (!ps2x::device::submitGsCall(runtime->memory(), [runtime, gs, clearContext, clearRgba]
+                                                { runtime->gifArbiter().waitIdle(); // drawn here, not by the GS worker
+                                                  gs->clearFramebufferContext(clearContext, clearRgba); }))
                     gs->clearFramebufferContext(clearContext, clearRgba);
             }
             if (sendsClear)

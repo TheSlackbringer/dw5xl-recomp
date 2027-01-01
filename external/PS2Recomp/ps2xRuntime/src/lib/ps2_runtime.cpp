@@ -1865,6 +1865,7 @@ bool PS2Runtime::syncCoreSubsystems()
             m_memory.writeIORegister(address, value);
             if (address == 0x10003000u && (value & 1u))
             {
+                m_gifArbiter.waitIdle(); // the GS worker may be behind; what was sent before the reset is still drawn
                 m_gifArbiter.reset();
                 m_gs.resetGifInput();
             }
@@ -2770,7 +2771,8 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
         return false;
     }
 
-    if (!hasFunction(targetPc))
+    const RecompiledFunction targetFn = resolveFunctionExact(targetPc); // looked up once per call, this path is hot
+    if (targetFn == nullptr)
     {
         reportMissingFunction(rdram, ctx, targetPc, sourcePc, kind, debugName);
 
@@ -2792,7 +2794,7 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
         return false;
     }
 
-    RecompiledFunction targetFn = lookupFunction(targetPc);
+    pushDispatchPc(targetPc);
     const uint32_t entryPc = ctx->pc;
     const uint64_t unwindEpoch = g_unwindEpoch;
     targetFn(rdram, ctx, this);

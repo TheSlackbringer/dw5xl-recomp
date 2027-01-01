@@ -3,8 +3,10 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <deque>
 #include <utility>
 #include <vector>
@@ -98,6 +100,17 @@ namespace ps2x::iop::detail
         0x593A, 0x5949, 0x5958, 0x5965, 0x5971, 0x597C, 0x5986, 0x598F,
         0x5997, 0x599E, 0x59A4, 0x59A9, 0x59AD, 0x59B0, 0x59B2, 0x59B3
             };
+
+        struct GaussTaps
+        {
+            std::array<std::array<int16_t, 4>, 256> at{};
+            constexpr GaussTaps()
+            {
+                for (unsigned f = 0; f != 256; ++f)
+                    at[f] = {Gauss[0xff - f], Gauss[0x1ff - f], Gauss[0x100 + f], Gauss[f]};
+            }
+        };
+        constexpr GaussTaps Taps;
 
         int16_t clamp16(int64_t value)
         {
@@ -194,6 +207,25 @@ namespace ps2x::iop::detail
         uint64_t remainder = 0;
         Statistics stats;
         bool trace = traceEnabled();
+        // DW5XL: what the mixer needs from the registers, worked out again only after a write to one of them. The
+        // mixer's results are the same as when every sample reads the registers.
+        struct Derived
+        {
+            bool enabled = false, reverbWrites = false, reverbInside = false;
+            int noiseStep = 0, noisePeriod = 0;
+            uint32_t noise = 0, pitch = 0, dryLeft = 0, dryRight = 0, wetLeft = 0, wetRight = 0;
+            uint32_t sweeps = 0, active = 0; // voices with a moving volume, voices that are not off
+            uint16_t mmix = 0;
+            std::array<int, 2> input{}, external{}, effect{};
+            uint32_t start = 0, size = 1;
+            std::array<uint32_t, 28> tap{};   // offsets into the effect area, all below its size
+            std::array<int16_t, 10> gain{};   // effect coefficients 0x14..0x26
+            std::array<uint32_t, Voices> quiet{}; // calls of envelope() that will only count
+        };
+        std::array<Derived, 2> derived;
+        std::array<uint32_t, 2> irqWord{~0u, ~0u}; // no RAM address when the core's interrupt is off
+        bool captureIrq = false;
+        bool stale = true;
         uint64_t traceWrites = 0;
 
         uint16_t &reg(unsigned core, uint32_t offset) { return regs[(core * 0x400 + offset) / 2]; }
@@ -267,6 +299,113 @@ namespace ps2x::iop::detail
             remainder = 0;
             stats = {};
             traceWrites = 0;
+            stale = true;
+        }
+        // Calls of envelope() from here on that only advance the counter: no level change, no change of phase.
+        uint32_t quietCalls(unsigned core, unsigned index) const
+        {
+            const auto &voice = cores[core].voices[index];
+            const uint16_t lo = reg(core, index * 16 + 6), hi = reg(core, index * 16 + 8);
+            unsigned shift = 0;
+            bool slow = false;
+            switch (voice.phase)
+            {
+            case Phase::Attack:
+                if (voice.envelope == 0x7fff) return 0;
+                shift = (lo >> 10) & 31;
+                slow = (lo & 0x8000) != 0 && voice.envelope > 0x6000;
+                break;
+            case Phase::Decay:
+                if (voice.envelope <= ((lo & 15) + 1) * 0x800) return 0;
+                shift = (lo >> 4) & 15;
+                break;
+            case Phase::Sustain:
+                shift = (hi >> 8) & 31;
+                slow = (hi & 0x8000) != 0 && !(hi & 0x4000) && voice.envelope > 0x6000;
+                break;
+            case Phase::Release:
+                if (!voice.envelope) return 0;
+                shift = hi & 31;
+                break;
+            case Phase::Off: return 0;
+            }
+            const uint32_t cycles = (1u << (shift > 11 ? shift - 11 : 0)) * (slow ? 4u : 1u);
+            return cycles > voice.envelopeCounter + 1 ? cycles - voice.envelopeCounter - 1 : 0;
+        }
+        void voiceWritten(unsigned core, unsigned index)
+        {
+            const auto &voice = cores[core].voices[index];
+            const uint32_t bit = 1u << index;
+            derived[core].quiet[index] = 0;
+            derived[core].sweeps = (derived[core].sweeps & ~bit) | (((voice.left.reg | voice.right.reg) & 0x8000) ? bit : 0u);
+        }
+        void derive()
+        {
+            stale = false;
+            for (unsigned core = 0; core != 2; ++core)
+            {
+                Derived &d = derived[core];
+                const uint16_t attr = reg(core, Attr);
+                d.enabled = (attr & 0x8000) != 0;
+                d.reverbWrites = (attr & 0x80) != 0;
+                d.noiseStep = ((attr >> 8) & 3) + 4;
+                d.noisePeriod = 0x20000 >> ((attr >> 10) & 15);
+                d.pitch = mask(core, 0x180) & ~1u;
+                d.noise = mask(core, 0x184);
+                d.dryLeft = mask(core, 0x188);
+                d.wetLeft = mask(core, 0x18c);
+                d.dryRight = mask(core, 0x190);
+                d.wetRight = mask(core, 0x194);
+                d.mmix = reg(core, 0x198);
+                d.active = 0;
+                for (unsigned index = 0; index != Voices; ++index)
+                {
+                    voiceWritten(core, index);
+                    d.active |= cores[core].voices[index].phase != Phase::Off ? 1u << index : 0u;
+                }
+                for (unsigned channel = 0; channel != 2; ++channel)
+                {
+                    d.effect[channel] = static_cast<int16_t>(ext(core, 4 + channel * 2));
+                    d.external[channel] = static_cast<int16_t>(ext(core, 8 + channel * 2));
+                    d.input[channel] = static_cast<int16_t>(ext(core, 0xc + channel * 2));
+                }
+                for (unsigned i = 0; i != d.gain.size(); ++i)
+                    d.gain[i] = static_cast<int16_t>(ext(core, 0x14 + i * 2));
+                const uint32_t start = address(core, 0x2e0);
+                const uint32_t end = std::min<uint32_t>((static_cast<uint32_t>(reg(core, 0x33c)) << 16) | 0xffff, RamMask);
+                d.start = start;
+                d.size = end >= start ? end - start + 1 : 1;
+                d.reverbInside = cores[core].reverbPosition < d.size;
+                const auto offset = [&](uint32_t parameterOffset, int64_t extra) {
+                    const int64_t relative = (static_cast<int64_t>(parameter(core, parameterOffset)) + extra) % static_cast<int64_t>(d.size);
+                    return static_cast<uint32_t>(relative < 0 ? relative + d.size : relative);
+                };
+                unsigned n = 0;
+                for (const uint32_t p : {0x2ecu, 0x2f0u, 0x30cu, 0x310u}) // 0-3: one step back
+                    d.tap[n++] = offset(p, -1);
+                for (const uint32_t p : {0x2ecu, 0x2f0u, 0x30cu, 0x310u, 0x304u, 0x308u, 0x328u, 0x324u}) // 4-11
+                    d.tap[n++] = offset(p, 0);
+                for (const uint32_t p : {0x2f4u, 0x2f8u, 0x2fcu, 0x300u, 0x314u, 0x318u, 0x31cu, 0x320u}) // 12-19: combs
+                    d.tap[n++] = offset(p, 0);
+                for (unsigned i = 0; i != 2; ++i) // 20-27: all-pass
+                {
+                    const int64_t delay = -static_cast<int64_t>(parameter(core, 0x2e4 + i * 4));
+                    d.tap[n++] = offset(0x32c + i * 8, delay);
+                    d.tap[n++] = offset(0x330 + i * 8, delay);
+                    d.tap[n++] = offset(0x32c + i * 8, 0);
+                    d.tap[n++] = offset(0x330 + i * 8, 0);
+                }
+                irqWord[core] = (attr & 0x40) ? address(core, Irqa) : ~0u;
+            }
+            captureIrq = irqWord[0] < 0x2800 || irqWord[1] < 0x2800;
+        }
+        bool watched(uint32_t word) const { return word == irqWord[0] || word == irqWord[1]; }
+        // The capture buffers are all below 0x2800.
+        void capture(uint32_t word, uint16_t value)
+        {
+            if (captureIrq && watched(word))
+                checkIrq(word);
+            ram[word] = value;
         }
         void envelope(unsigned core, unsigned index)
         {
@@ -308,12 +447,11 @@ namespace ps2x::iop::detail
             auto &voice = cores[core].voices[index];
             const uint32_t word = voice.address & ~7u;
             std::array<uint8_t, 16> block{};
-            for (unsigned i = 0; i != 8; ++i)
-            {
-                const uint16_t value = ramRead(word + i);
-                block[i * 2] = static_cast<uint8_t>(value);
-                block[i * 2 + 1] = static_cast<uint8_t>(value >> 8);
-            }
+            if (irqWord[0] - word < 8u || irqWord[1] - word < 8u)
+                for (unsigned i = 0; i != 8; ++i)
+                    checkIrq(word + i);
+            static_assert(std::endian::native == std::endian::little);
+            std::memcpy(block.data(), ram.data() + word, block.size());
             const unsigned shift = block[0] & 15;
             const unsigned filter = (block[0] >> 4) & 15;
             const int filter0 = filter < Filter0.size() ? Filter0[filter] : 0;
@@ -450,31 +588,40 @@ namespace ps2x::iop::detail
         int sample(unsigned core, unsigned index, int previous)
         {
             auto &voice = cores[core].voices[index];
-            if (voice.phase == Phase::Off)
-                return 0;
-            envelope(core, index);
+            Derived &d = derived[core];
+            if (d.quiet[index])
+            {
+                --d.quiet[index];
+                ++voice.envelopeCounter;
+            }
+            else
+            {
+                envelope(core, index);
+                d.quiet[index] = quietCalls(core, index);
+            }
             int result;
-            if (mask(core, 0x184) & (1u << index))
+            if (d.noise & (1u << index))
                 result = static_cast<int16_t>(cores[core].noise);
             else
             {
-                const unsigned fraction = (voice.fraction >> 4) & 255;
-                int interpolated = mul(voice.history[0], Gauss[0xff - fraction])
-                                 + mul(voice.history[1], Gauss[0x1ff - fraction])
-                                 + mul(voice.history[2], Gauss[0x100 + fraction]);
+                const auto &taps = Taps.at[(voice.fraction >> 4) & 255];
+                const auto part = [&](unsigned i) { return (static_cast<int>(voice.history[i]) * taps[i]) >> 15; };
                 // The SPU wraps the intermediate sum before the fourth tap.
-                result = clamp16(static_cast<int16_t>(interpolated) + mul(voice.history[3], Gauss[fraction]));
+                result = std::clamp(static_cast<int16_t>(part(0) + part(1) + part(2)) + part(3), -32768, 32767);
             }
-            result = mul(result, voice.envelope);
+            result = (result * voice.envelope) >> 15;
             unsigned pitch = reg(core, index * 16 + 4) & 0x3fff;
-            if (index && (mask(core, 0x180) & (1u << index)))
+            if (d.pitch & (1u << index))
                 pitch = std::min<unsigned>((pitch * (previous + 32768)) >> 15, 0x3fff);
             voice.fraction += pitch;
             while (voice.fraction >= 0x1000)
             {
                 voice.fraction -= 0x1000;
-                std::move(voice.history.begin() + 1, voice.history.end(), voice.history.begin());
-                voice.history[3] = nextSample(core, index);
+                const int16_t next = voice.sampleIndex != 28 ? voice.decoded[voice.sampleIndex++] : nextSample(core, index);
+                uint64_t history;
+                std::memcpy(&history, voice.history.data(), sizeof(history));
+                history = (history >> 16) | (static_cast<uint64_t>(static_cast<uint16_t>(next)) << 48);
+                std::memcpy(voice.history.data(), &history, sizeof(history));
                 if (voice.phase == Phase::Off)
                     break;
             }
@@ -502,6 +649,64 @@ namespace ps2x::iop::detail
                 ramWrite(reverbAddress(core, parameter(core, offset)), static_cast<uint16_t>(clamp16(value)));
         }
         void reverb(unsigned core, int inputLeft, int inputRight)
+        {
+            if (derived[core].reverbInside)
+                reverbDerived(core, inputLeft, inputRight);
+            else
+                reverbExact(core, inputLeft, inputRight);
+        }
+        void reverbDerived(unsigned core, int inputLeft, int inputRight)
+        {
+            auto &state = cores[core];
+            state.reverbInput[0] += inputLeft;
+            state.reverbInput[1] += inputRight;
+            if (!(stats.frames & 1))
+                return;
+            const Derived &d = derived[core];
+            const uint32_t position = state.reverbPosition;
+            const auto word = [&](unsigned tap) {
+                const uint32_t relative = position + d.tap[tap];
+                const uint32_t at = d.start + (relative >= d.size ? relative - d.size : relative);
+                if (watched(at)) [[unlikely]]
+                    checkIrq(at);
+                return at;
+            };
+            const auto read = [&](unsigned tap) { return static_cast<int>(static_cast<int16_t>(ram[word(tap)])); };
+            const auto write = [&](unsigned tap, int value) {
+                if (d.reverbWrites)
+                    ram[word(tap)] = static_cast<uint16_t>(clamp16(value));
+            };
+            const int volume = d.gain[0], wall = d.gain[5]; // 0x14, 0x1e
+            const int left = mul(state.reverbInput[0] / 2, d.gain[8]);
+            const int right = mul(state.reverbInput[1] / 2, d.gain[9]);
+            state.reverbInput = {};
+            const int prevLeft = read(0), prevRight = read(1);
+            write(4, prevLeft + mul(left + mul(read(8), wall) - prevLeft, volume));
+            write(5, prevRight + mul(right + mul(read(9), wall) - prevRight, volume));
+            const int diffLeft = read(2), diffRight = read(3);
+            write(6, diffLeft + mul(left + mul(read(10), wall) - diffLeft, volume));
+            write(7, diffRight + mul(right + mul(read(11), wall) - diffRight, volume));
+            int outputLeft = 0, outputRight = 0;
+            for (unsigned i = 0; i != 4; ++i)
+            {
+                outputLeft += mul(read(12 + i * 2), d.gain[1 + i]);
+                outputRight += mul(read(13 + i * 2), d.gain[1 + i]);
+            }
+            for (unsigned i = 0; i != 2; ++i)
+            {
+                const int tapLeft = read(20 + i * 4), tapRight = read(21 + i * 4);
+                const int gain = d.gain[6 + i];
+                outputLeft -= mul(tapLeft, gain);
+                outputRight -= mul(tapRight, gain);
+                write(22 + i * 4, outputLeft);
+                write(23 + i * 4, outputRight);
+                outputLeft = mul(outputLeft, gain) + tapLeft;
+                outputRight = mul(outputRight, gain) + tapRight;
+            }
+            state.reverbOutput = {clamp16(outputLeft), clamp16(outputRight)};
+            state.reverbPosition = position + 1 == d.size ? 0 : position + 1;
+        }
+        void reverbExact(unsigned core, int inputLeft, int inputRight)
         {
             auto &state = cores[core];
             state.reverbInput[0] += inputLeft;
@@ -548,34 +753,58 @@ namespace ps2x::iop::detail
         std::array<int16_t, 2> mix(unsigned core, std::array<int16_t, 2> external)
         {
             auto &state = cores[core];
-            if (!(reg(core, Attr) & 0x8000))
+            Derived &d = derived[core];
+            if (!d.enabled)
                 return {};
-            keys(core);
-            const unsigned shift = (reg(core, Attr) >> 10) & 15;
-            state.noiseTimer -= ((reg(core, Attr) >> 8) & 3) + 4;
+            if (const uint32_t keyed = state.keyOn | state.keyOff)
+            {
+                keys(core);
+                for (uint32_t left = keyed; left; left &= left - 1)
+                {
+                    const unsigned index = static_cast<unsigned>(std::countr_zero(left));
+                    d.quiet[index] = 0;
+                    d.active = (d.active & ~(1u << index)) | (state.voices[index].phase != Phase::Off ? 1u << index : 0u);
+                }
+            }
+            state.noiseTimer -= d.noiseStep;
             if (state.noiseTimer < 0)
             {
                 const uint32_t parity = ((state.noise >> 15) ^ (state.noise >> 12) ^ (state.noise >> 11) ^ (state.noise >> 10) ^ 1) & 1;
                 state.noise = ((state.noise << 1) | parity) & 0xffff;
-                state.noiseTimer += 0x20000 >> shift;
+                state.noiseTimer += d.noisePeriod;
             }
-            std::array<int, 2> dry{}, wet{};
-            int previous = 0;
-            for (unsigned index = 0; index != Voices; ++index)
+            for (uint32_t left = d.sweeps; left; left &= left - 1)
             {
-                auto &voice = state.voices[index];
+                auto &voice = state.voices[static_cast<unsigned>(std::countr_zero(left))];
                 voice.left.tick();
                 voice.right.tick();
-                previous = sample(core, index, previous);
-                if (index == 1 || index == 3)
-                    ramWrite((index == 1 ? 0x400 : 0x600) + core * 0x800 + (stats.frames & 511),
-                             static_cast<uint16_t>(clamp16(previous)));
-                const int left = mul(previous, voice.left.level), right = mul(previous, voice.right.level);
+            }
+            const uint32_t position = static_cast<uint32_t>(stats.frames & 511);
+            std::array<int, 2> dry{}, wet{};
+            int previous = 0;
+            unsigned expected = 0; // the voice that follows the last one worked on: only that one can be modulated by it
+            // Voices that are off give 0; 1 and 3 also write their output to RAM.
+            for (uint32_t work = d.active | 0xau; work; work &= work - 1)
+            {
+                const unsigned index = static_cast<unsigned>(std::countr_zero(work));
                 const uint32_t bit = 1u << index;
-                if (mask(core, 0x188) & bit) dry[0] += left;
-                if (mask(core, 0x190) & bit) dry[1] += right;
-                if (mask(core, 0x18c) & bit) wet[0] += left;
-                if (mask(core, 0x194) & bit) wet[1] += right;
+                int output = 0;
+                if (d.active & bit)
+                {
+                    auto &voice = state.voices[index];
+                    output = sample(core, index, index == expected ? previous : 0);
+                    if (voice.phase == Phase::Off)
+                        d.active &= ~bit;
+                    const int left = (output * voice.left.level) >> 15, right = (output * voice.right.level) >> 15;
+                    dry[0] += d.dryLeft & bit ? left : 0;
+                    dry[1] += d.dryRight & bit ? right : 0;
+                    wet[0] += d.wetLeft & bit ? left : 0;
+                    wet[1] += d.wetRight & bit ? right : 0;
+                }
+                if (index == 1 || index == 3)
+                    capture((index == 1 ? 0x400 : 0x600) + core * 0x800 + position, static_cast<uint16_t>(clamp16(output)));
+                previous = output;
+                expected = index + 1;
             }
             // The sound processor exposes its per-core voice mixer outputs in
             // 512-frame circular capture windows. They are real RAM accesses
@@ -584,12 +813,10 @@ namespace ps2x::iop::detail
             {
                 dry[channel] = clamp16(dry[channel]);
                 wet[channel] = clamp16(wet[channel]);
-                ramWrite(0x1000 + core * 0x800 + channel * 0x200 + (stats.frames & 511),
-                         static_cast<uint16_t>(dry[channel]));
-                ramWrite(0x1400 + core * 0x800 + channel * 0x200 + (stats.frames & 511),
-                         static_cast<uint16_t>(wet[channel]));
+                capture(0x1000 + core * 0x800 + channel * 0x200 + position, static_cast<uint16_t>(dry[channel]));
+                capture(0x1400 + core * 0x800 + channel * 0x200 + position, static_cast<uint16_t>(wet[channel]));
             }
-            const uint16_t mmix = reg(core, 0x198);
+            const uint16_t mmix = d.mmix;
             if (!(mmix & 0x800)) dry[0] = 0;
             if (!(mmix & 0x400)) dry[1] = 0;
             if (!(mmix & 0x200)) wet[0] = 0;
@@ -599,23 +826,23 @@ namespace ps2x::iop::detail
             {
                 input = state.input.front();
                 state.input.pop_front();
-                const uint32_t position = state.inputPosition++ & 511;
-                ramWrite(0x2000 + core * 0x400 + position, static_cast<uint16_t>(input[0]));
-                ramWrite(0x2200 + core * 0x400 + position, static_cast<uint16_t>(input[1]));
+                const uint32_t at = state.inputPosition++ & 511;
+                capture(0x2000 + core * 0x400 + at, static_cast<uint16_t>(input[0]));
+                capture(0x2200 + core * 0x400 + at, static_cast<uint16_t>(input[1]));
             }
             for (unsigned channel = 0; channel != 2; ++channel)
             {
                 const unsigned side = 1 - channel;
-                const int inputSample = mul(input[channel], static_cast<int16_t>(ext(core, 0xc + channel * 2)));
-                const int extSample = core ? mul(external[channel], static_cast<int16_t>(ext(core, 8 + channel * 2))) : 0;
+                const int inputSample = mul(input[channel], d.input[channel]);
+                const int extSample = core ? mul(external[channel], d.external[channel]) : 0;
                 if (mmix & (1 << (side + 6))) dry[channel] += inputSample;
                 if (mmix & (1 << (side + 4))) wet[channel] += inputSample;
                 if (mmix & (1 << (side + 2))) dry[channel] += extSample;
                 if (mmix & (1 << side)) wet[channel] += extSample;
             }
             reverb(core, clamp16(wet[0]), clamp16(wet[1]));
-            dry[0] += mul(state.reverbOutput[0], static_cast<int16_t>(ext(core, 4)));
-            dry[1] += mul(state.reverbOutput[1], static_cast<int16_t>(ext(core, 6)));
+            dry[0] += mul(state.reverbOutput[0], d.effect[0]);
+            dry[1] += mul(state.reverbOutput[1], d.effect[1]);
             state.masterLeft.tick();
             state.masterRight.tick();
             return {clamp16(mul(clamp16(dry[0]), state.masterLeft.level)),
@@ -629,9 +856,11 @@ namespace ps2x::iop::detail
         }
         void frame()
         {
+            if (stale)
+                derive();
             const auto first = mix(0, {});
-            ramWrite(0x800 + (stats.frames & 511), static_cast<uint16_t>(first[0]));
-            ramWrite(0xa00 + (stats.frames & 511), static_cast<uint16_t>(first[1]));
+            capture(static_cast<uint32_t>(0x800 + (stats.frames & 511)), static_cast<uint16_t>(first[0]));
+            capture(static_cast<uint32_t>(0xa00 + (stats.frames & 511)), static_cast<uint16_t>(first[1]));
             const auto output = mix(1, first);
             pcm.push_back(output[0]);
             pcm.push_back(output[1]);
@@ -752,7 +981,10 @@ namespace ps2x::iop::detail
             if ((local & 15) == 0xa) voice.envelope = static_cast<int16_t>(value & 0x7fff);
             if ((local & 15) == 0xc) voice.left.level = static_cast<int16_t>(value);
             if ((local & 15) == 0xe) voice.right.level = static_cast<int16_t>(value);
+            impl.voiceWritten(core, local / 16);
         }
+        else if (!(local >= Kon && local < 0x2e0)) // key on/off, transfers and voice addresses are read where they are used
+            impl.stale = true;
         if (local >= 0x1c0 && local < 0x2e0)
         {
             const uint32_t sub = (local - 0x1c0) % 12;
@@ -901,6 +1133,7 @@ namespace ps2x::iop::detail
         a.value(s.remainder);
         if (a.loading())
             s.pcm.clear(); // host output buffer: refilled from the restored voices
+        s.stale = true;
     }
 }
 

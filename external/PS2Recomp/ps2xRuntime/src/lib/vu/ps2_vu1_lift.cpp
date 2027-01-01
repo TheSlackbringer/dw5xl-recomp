@@ -14,6 +14,8 @@
 #include <memory>
 #include <vector>
 
+namespace ps2x::device { const std::atomic<uint64_t> *workerVu1ResetEpoch(uint64_t &accepted) noexcept; }
+
 namespace vl
 {
     bool resetRequested() noexcept { return ps2x::device::workerShouldCancelVu1(); }
@@ -30,7 +32,7 @@ namespace vl
     namespace { std::atomic<int> g_enabledOverride{-1}; }
     void setEnabledOverride(int value) { g_enabledOverride.store(value, std::memory_order_relaxed); }
     int enabledOverride() { return g_enabledOverride.load(std::memory_order_relaxed); }
-    void checkReset(Run &) { if (resetRequested()) throw ResetCanceled{}; }
+    void throwReset() { throw ResetCanceled{}; }
     namespace
     {
         std::vector<Registration> &registry()
@@ -351,6 +353,7 @@ bool VU1Interpreter::runLifted(const uint8_t *vuCode, uint32_t codeSize, uint32_
               },
               &m_xgkick.active, m_cycle};
     c.codeSize = unitSize;
+    c.resetEpoch = ps2x::device::workerVu1ResetEpoch(c.runEpoch);
     try
     {
         vl::checkReset(c);

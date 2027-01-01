@@ -1,14 +1,17 @@
 #include "runtime/gs/ps2_gif_arbiter.h"
 #include "ThreadNaming.h"
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <iterator>
 
 namespace
 {
     const bool kGifStats = [] { const char *v = std::getenv("PS2X_GIF_STATS"); return v && *v && *v != '0'; }(); // DW5XL-DEBUG
+    std::atomic<uint32_t> s_resets{0u}; // GifArbiter::reset() calls: the worker drops what it has taken but not started
 }
 
 // Path of the packet currently handed to the GS (read by gs_frontend.cpp to
@@ -79,32 +82,50 @@ void GifArbiter::stopWorker()
 
 void GifArbiter::workerLoop()
 {
-    GifArbiterPacket pkt;
+    // Up to kTake packets per lock. They stay "busy" together: waitIdle() waits for the last one, reset() drops the rest.
+    constexpr size_t kTake = 32u;
+    std::vector<GifArbiterPacket> taken;
+    taken.reserve(kTake);
     for (;;)
     {
+        uint32_t resets = 0u;
         {
             std::unique_lock<std::mutex> lock(m_workerMutex);
-            recycle(m_returned, std::move(pkt.data));
-            pkt.data = {};
+            for (auto &pkt : taken)
+                recycle(m_returned, std::move(pkt.data));
             m_workerBusy = false;
             if (m_pending.empty())
                 m_idleCv.notify_all();
             m_workCv.wait(lock, [this] { return m_stopWorker || !m_pending.empty(); });
             if (m_pending.empty())
                 return;
-            pkt = std::move(m_pending.front());
-            m_pending.pop_front();
+            taken.clear();
+            const auto end = m_pending.begin() + static_cast<std::ptrdiff_t>(std::min(kTake, m_pending.size()));
+            std::move(m_pending.begin(), end, std::back_inserter(taken));
+            m_pending.erase(m_pending.begin(), end);
             m_workerBusy = true;
+            resets = s_resets.load(std::memory_order_relaxed);
         }
-        if (pkt.call)
+        for (size_t i = 0; i < taken.size() && s_resets.load(std::memory_order_acquire) == resets; ++i)
         {
-            pkt.call();
-            pkt.call = nullptr;
-            continue;
+            auto &pkt = taken[i];
+            // The next packet still sits in the cache of the processor that made it: fetch it while this one is worked on.
+            if (i + 1u < taken.size())
+            {
+                const auto &next = taken[i + 1u].data;
+                for (size_t at = 0; at < std::min<size_t>(next.size(), 2048u); at += 64u)
+                    __builtin_prefetch(next.data() + at);
+            }
+            if (pkt.call)
+            {
+                pkt.call();
+                pkt.call = nullptr;
+                continue;
+            }
+            g_gifArbiterCurrentPath = static_cast<int>(pkt.pathId);
+            m_processFn(pkt.data.data(), static_cast<uint32_t>(pkt.data.size()));
+            g_gifArbiterCurrentPath = 0;
         }
-        g_gifArbiterCurrentPath = static_cast<int>(pkt.pathId);
-        m_processFn(pkt.data.data(), static_cast<uint32_t>(pkt.data.size()));
-        g_gifArbiterCurrentPath = 0;
     }
 }
 
@@ -210,6 +231,7 @@ void GifArbiter::reset()
     {
         std::lock_guard<std::mutex> lock(m_workerMutex);
         m_pending.clear();
+        s_resets.fetch_add(1u, std::memory_order_release);
     }
     waitIdle();
 }

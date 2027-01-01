@@ -2,6 +2,7 @@
 // renderer, VU). Kept apart from ps2_save_state.cpp, which drives the whole runtime: tools that link only the GS
 // (dw5xl_gsrender) must not pull in PS2Runtime and the recompiled function table.
 #include "ps2_runtime.h"
+#include "ee_timers.h"
 #include "runtime/gs/gs_backend.h"
 #include "runtime/gs/gs_frontend.h"
 #include "runtime/ps2_vu1.h"
@@ -44,6 +45,8 @@ void PS2Memory::serializeState(ps2x::StateArchive &a)
     a.value(vif0_regs);
     a.value(vif1_regs);
     a.value(dma_regs);
+    settleEeTimers(*this);
+    eeTimersReplaced(*this);
     a.podMap(m_ioRegisters);
     a.vector(m_tlbEntries);
     a.value(m_seenGifCopy);
