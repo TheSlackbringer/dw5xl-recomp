@@ -5,6 +5,7 @@
 #include "runtime/ps2_device_queue.h"
 #include "vif1_capture.h"
 #include <algorithm>
+#include <immintrin.h>
 #include <cstring>
 
 // UNPACK fast path switch (tests compare it with the general path).
@@ -645,25 +646,57 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
                 {
                     const uint32_t available = sizeBytes - pos;
                     const uint32_t readWords = (vn == 1u) ? 2u : 4u;
-                    for (uint32_t writeIndex = 0; writeIndex < writeVectorCount; ++writeIndex)
+                    // Vectors that can be read whole, 16 bytes at a time (V2: 8), without leaving the data.
+                    const uint32_t whole = available < readWords * 4u ? 0u :
+                        std::min(writeVectorCount, (available - readWords * 4u) / bytesPerVector + 1u);
+                    uint32_t destVec = vuAddr; // goes on by 1, and over the CL - WL vectors a block skips
+                    uint32_t writeIndex = 0u, inBlock = 0u;
+                    if (vn == 3u && cl == wl && whole == writeVectorCount && vuAddr + writeVectorCount <= 0x400u)
                     {
-                        const uint32_t destVec = (cl == wl)
-                            ? ((vuAddr + writeIndex) & 0x3FFu)
-                            : ((vuAddr + (writeIndex / wl) * cl + writeIndex % wl) & 0x3FFu);
+                        // V4-32 in one piece: nearly everything the game sends.
+                        uint8_t *dst = m_vu1Data + vuAddr * 16u;
+                        const auto copy = [&](uint32_t vector)
+                        {
+                            _mm_storeu_si128(reinterpret_cast<__m128i *>(dst + vector * 16u),
+                                             _mm_loadu_si128(reinterpret_cast<const __m128i *>(srcBase + vector * 16u)));
+                        };
+                        for (; writeIndex + 4u <= writeVectorCount; writeIndex += 4u)
+                            copy(writeIndex), copy(writeIndex + 1u), copy(writeIndex + 2u), copy(writeIndex + 3u);
+                        for (; writeIndex < writeVectorCount; ++writeIndex)
+                            copy(writeIndex);
+                    }
+                    for (; writeIndex < whole; ++writeIndex)
+                    {
+                        const uint8_t *from = srcBase + writeIndex * bytesPerVector;
+                        const __m128i words = vn == 1u ? _mm_shuffle_epi32(_mm_loadl_epi64(reinterpret_cast<const __m128i *>(from)), 0x44)
+                                                       : _mm_loadu_si128(reinterpret_cast<const __m128i *>(from));
+                        _mm_storeu_si128(reinterpret_cast<__m128i *>(m_vu1Data + (destVec & 0x3FFu) * 16u), words);
+                        ++destVec;
+                        if (++inBlock == wl)
+                        {
+                            inBlock = 0u;
+                            destVec += cl - wl;
+                        }
+                    }
+                    for (; writeIndex < writeVectorCount; ++writeIndex) // reads past the end of the data as 0
+                    {
                         const uint32_t off = writeIndex * bytesPerVector;
                         uint32_t words[4] = {0u, 0u, 0u, 0u};
-                        if (off + readWords * 4u <= available)
-                            std::memcpy(words, srcBase + off, readWords * 4u);
-                        else
-                            for (uint32_t c = 0; c < readWords; ++c)
-                                if (off + c * 4u + 4u <= available)
-                                    std::memcpy(&words[c], srcBase + off + c * 4u, 4u);
+                        for (uint32_t c = 0; c < readWords; ++c)
+                            if (off + c * 4u + 4u <= available)
+                                std::memcpy(&words[c], srcBase + off + c * 4u, 4u);
                         if (vn == 1u)
                         {
                             words[2] = words[0];
                             words[3] = words[1];
                         }
-                        std::memcpy(m_vu1Data + destVec * 16u, words, sizeof(words));
+                        std::memcpy(m_vu1Data + (destVec & 0x3FFu) * 16u, words, sizeof(words));
+                        ++destVec;
+                        if (++inBlock == wl)
+                        {
+                            inBlock = 0u;
+                            destVec += cl - wl;
+                        }
                     }
                     pos += totalBytes;
                     if (pos > sizeBytes)

@@ -1,3 +1,4 @@
+#include "ee_timers.h"
 #include "runtime/ps2_memory.h"
 #include "runtime/ps2_address.h"
 #include "runtime/ps2_device_queue.h"
@@ -194,6 +195,84 @@ namespace
         return distance == 0u ? 0x10000ull : static_cast<uint64_t>(distance);
     }
 
+    // advanceEeTimers runs at every checkpoint. The timers themselves are only worked out when an interrupt is due, when
+    // a timer register is read or written, and when a state is saved or loaded; until then the cycles add up here.
+    // This is not part of PS2Memory because every recompiled file includes ps2_memory.h. Only the memory that was
+    // initialized last puts work off, any other one (tests) is always up to date.
+    struct PutOffEeTimers
+    {
+        PS2Memory *owner = nullptr;
+        uint64_t cycles = 0u;        // not in the timers yet, always fewer than nextEvent
+        uint64_t nextEvent = 0u;     // cycles from the last update to the first interrupt; 0 = update at the next checkpoint
+        uint32_t *gifStat = nullptr; // GIF_STAT in m_ioRegisters (its node stays in place until the map is cleared)
+    };
+    PutOffEeTimers g_eeTimers;
+
+    uint32_t addEeTimerCycles(std::array<PS2Memory::EeTimer, 4> &timers, uint64_t eeCycles) noexcept
+    {
+        uint32_t interruptMask = 0u;
+        for (size_t index = 0; index < timers.size(); ++index)
+        {
+            PS2Memory::EeTimer &timer = timers[index];
+            if ((timer.mode & kEeTimerModeCue) == 0u)
+            {
+                continue;
+            }
+
+            const uint64_t clockHz = kEeTimerClockHz[timer.mode & kEeTimerModeClksMask];
+            const uint64_t wholeSeconds = eeCycles / kEeClockHz;
+            const uint64_t remainingCycles = eeCycles % kEeClockHz;
+            const uint64_t scaled = remainingCycles * clockHz + timer.clockRemainder;
+            const uint64_t ticks = wholeSeconds * clockHz + scaled / kEeClockHz;
+            timer.clockRemainder = scaled % kEeClockHz;
+            if (ticks == 0u)
+            {
+                continue;
+            }
+
+            const uint32_t oldCount = timer.count & 0xFFFFu;
+            const uint32_t compare = timer.compare & 0xFFFFu;
+            const uint64_t compareDistance = ticksUntilMatch(oldCount, compare);
+            const uint64_t overflowDistance = 0x10000ull - oldCount;
+            const bool zeroReturn = (timer.mode & kEeTimerModeZret) != 0u;
+            const bool compareReached = ticks >= compareDistance;
+            bool overflowReached = false;
+
+            if (zeroReturn)
+            {
+                overflowReached = ticks >= overflowDistance && overflowDistance <= compareDistance;
+                if (compareReached)
+                {
+                    const uint64_t remaining = ticks - compareDistance;
+                    timer.count = compare == 0u
+                                      ? static_cast<uint32_t>(remaining & 0xFFFFu)
+                                      : static_cast<uint32_t>(remaining % compare);
+                }
+                else
+                {
+                    timer.count = static_cast<uint32_t>((oldCount + ticks) & 0xFFFFu);
+                }
+            }
+            else
+            {
+                overflowReached = ticks >= overflowDistance;
+                timer.count = static_cast<uint32_t>((oldCount + ticks) & 0xFFFFu);
+            }
+
+            if (compareReached && (timer.mode & kEeTimerModeCmpe) != 0u && (timer.mode & kEeTimerModeEquf) == 0u)
+            {
+                timer.mode |= kEeTimerModeEquf;
+                interruptMask |= 1u << index;
+            }
+            if (overflowReached && (timer.mode & kEeTimerModeOvfe) != 0u && (timer.mode & kEeTimerModeOvff) == 0u)
+            {
+                timer.mode |= kEeTimerModeOvff;
+                interruptMask |= 1u << index;
+            }
+        }
+        return interruptMask;
+    }
+
     struct DmaTagView
     {
         uint16_t qwc = 0;
@@ -262,6 +341,8 @@ PS2Memory::~PS2Memory()
 {
     // The device worker may still be executing VIF1/VU1/GIF work on our buffers.
     ps2x::device::detach(*this);
+    if (g_eeTimers.owner == this)
+        g_eeTimers = {};
 
     if (m_rdram)
     {
@@ -350,6 +431,9 @@ bool PS2Memory::initialize(size_t ramSize)
     m_path3MaskedFifo.clear();
     m_vif1PendingPath2ImageQwc = 0u;
     m_vif1PendingPath2DirectHl = false;
+    if (g_eeTimers.owner != nullptr)
+        settleEeTimers(*g_eeTimers.owner);
+    g_eeTimers = {this};
     resetEeTimers();
     resetIpuInputConsumption();
     m_ipu.reset();
@@ -425,6 +509,35 @@ bool PS2Memory::initialize(size_t ramSize)
 void PS2Memory::resetEeTimers() noexcept
 {
     m_eeTimers = {};
+    if (g_eeTimers.owner == this)
+    {
+        g_eeTimers.cycles = 0u;
+        g_eeTimers.nextEvent = 0u;
+    }
+}
+
+void settleEeTimers(PS2Memory &memory) noexcept
+{
+    if (g_eeTimers.owner != &memory || g_eeTimers.cycles == 0u)
+    {
+        return;
+    }
+    const uint64_t cycles = g_eeTimers.cycles;
+    g_eeTimers.cycles = 0u;
+    addEeTimerCycles(memory.m_eeTimers, cycles); // raises nothing: the first interrupt is further away than this
+    if (g_eeTimers.nextEvent != std::numeric_limits<uint64_t>::max())
+    {
+        g_eeTimers.nextEvent -= cycles;
+    }
+}
+
+void eeTimersReplaced(PS2Memory &memory) noexcept
+{
+    if (g_eeTimers.owner == &memory)
+    {
+        g_eeTimers.nextEvent = 0u;
+        g_eeTimers.gifStat = nullptr;
+    }
 }
 
 uint32_t PS2Memory::advanceEeTimers(uint64_t eeCycles) noexcept
@@ -447,75 +560,44 @@ uint32_t PS2Memory::advanceEeTimers(uint64_t eeCycles) noexcept
 
     constexpr uint32_t kGifStat = 0x10003020u;
     constexpr uint32_t kGifFqcMask = 0x1F000000u;
-    auto gifStatIt = m_ioRegisters.find(kGifStat);
-    if (gifStatIt != m_ioRegisters.end())
-        gifStatIt->second &= ~kGifFqcMask;
-
-    uint32_t interruptMask = 0u;
-    for (size_t index = 0; index < m_eeTimers.size(); ++index)
+    const bool putOff = g_eeTimers.owner == this;
+    uint32_t *gifStat = putOff ? g_eeTimers.gifStat : nullptr;
+    if (gifStat == nullptr)
     {
-        EeTimer &timer = m_eeTimers[index];
-        if ((timer.mode & kEeTimerModeCue) == 0u)
-        {
-            continue;
-        }
+        const auto gifStatIt = m_ioRegisters.find(kGifStat);
+        if (gifStatIt != m_ioRegisters.end())
+            gifStat = &gifStatIt->second;
+        if (putOff)
+            g_eeTimers.gifStat = gifStat;
+    }
+    if (gifStat != nullptr)
+        *gifStat &= ~kGifFqcMask;
 
-        const uint64_t clockHz = kEeTimerClockHz[timer.mode & kEeTimerModeClksMask];
-        const uint64_t wholeSeconds = eeCycles / kEeClockHz;
-        const uint64_t remainingCycles = eeCycles % kEeClockHz;
-        const uint64_t scaled = remainingCycles * clockHz + timer.clockRemainder;
-        const uint64_t ticks = wholeSeconds * clockHz + scaled / kEeClockHz;
-        timer.clockRemainder = scaled % kEeClockHz;
-        if (ticks == 0u)
+    if (putOff)
+    {
+        g_eeTimers.cycles += eeCycles;
+        if (g_eeTimers.cycles < g_eeTimers.nextEvent)
         {
-            continue;
+            return 0u;
         }
-
-        const uint32_t oldCount = timer.count & 0xFFFFu;
-        const uint32_t compare = timer.compare & 0xFFFFu;
-        const uint64_t compareDistance = ticksUntilMatch(oldCount, compare);
-        const uint64_t overflowDistance = 0x10000ull - oldCount;
-        const bool zeroReturn = (timer.mode & kEeTimerModeZret) != 0u;
-        const bool compareReached = ticks >= compareDistance;
-        bool overflowReached = false;
-
-        if (zeroReturn)
-        {
-            overflowReached = ticks >= overflowDistance && overflowDistance <= compareDistance;
-            if (compareReached)
-            {
-                const uint64_t remaining = ticks - compareDistance;
-                timer.count = compare == 0u
-                                  ? static_cast<uint32_t>(remaining & 0xFFFFu)
-                                  : static_cast<uint32_t>(remaining % compare);
-            }
-            else
-            {
-                timer.count = static_cast<uint32_t>((oldCount + ticks) & 0xFFFFu);
-            }
-        }
-        else
-        {
-            overflowReached = ticks >= overflowDistance;
-            timer.count = static_cast<uint32_t>((oldCount + ticks) & 0xFFFFu);
-        }
-
-        if (compareReached && (timer.mode & kEeTimerModeCmpe) != 0u && (timer.mode & kEeTimerModeEquf) == 0u)
-        {
-            timer.mode |= kEeTimerModeEquf;
-            interruptMask |= 1u << index;
-        }
-        if (overflowReached && (timer.mode & kEeTimerModeOvfe) != 0u && (timer.mode & kEeTimerModeOvff) == 0u)
-        {
-            timer.mode |= kEeTimerModeOvff;
-            interruptMask |= 1u << index;
-        }
+        eeCycles = g_eeTimers.cycles;
+        g_eeTimers.cycles = 0u;
+    }
+    const uint32_t interruptMask = addEeTimerCycles(m_eeTimers, eeCycles);
+    if (putOff)
+    {
+        g_eeTimers.nextEvent = cyclesUntilNextEeTimerInterrupt();
     }
     return interruptMask;
 }
 
 uint64_t PS2Memory::cyclesUntilNextEeTimerInterrupt() const noexcept
 {
+    if (g_eeTimers.owner == this && g_eeTimers.cycles != 0u)
+    {
+        return g_eeTimers.nextEvent == std::numeric_limits<uint64_t>::max() ? g_eeTimers.nextEvent
+                                                                            : g_eeTimers.nextEvent - g_eeTimers.cycles;
+    }
     uint64_t nearest = std::numeric_limits<uint64_t>::max();
     for (const EeTimer &timer : m_eeTimers)
     {
@@ -1364,6 +1446,8 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
     uint32_t timerOffset = 0u;
     if (decodeEeTimerRegister(address, timerIndex, timerOffset))
     {
+        settleEeTimers(*this);
+        eeTimersReplaced(*this);
         EeTimer &timer = m_eeTimers[timerIndex];
         switch (timerOffset)
         {
@@ -3270,6 +3354,7 @@ uint32_t PS2Memory::readIORegister(uint32_t address)
     uint32_t timerOffset = 0u;
     if (decodeEeTimerRegister(address, timerIndex, timerOffset))
     {
+        settleEeTimers(*this);
         const EeTimer &timer = m_eeTimers[timerIndex];
         switch (timerOffset)
         {

@@ -56,6 +56,9 @@ namespace vl
         bool declined = false;
         // Micro memory size of the running unit: 16 KB (VU1) or 4 KB (VU0, issue 025).
         uint32_t codeSize = 0x4000u;
+        // The device's VU reset counter and its value when this run was accepted; nullptr = this run cannot be canceled.
+        const std::atomic<uint64_t> *resetEpoch = nullptr;
+        uint64_t runEpoch = 0;
     };
 
     using Segment = void (*)(Run &);
@@ -63,6 +66,10 @@ namespace vl
     // A hard VU reset cancels execution at a lifted instruction boundary.
     struct ResetCanceled {};
     bool resetRequested() noexcept;
+    [[gnu::always_inline]] inline bool resetRequested(const Run &c) noexcept
+    {
+        return c.resetEpoch && c.resetEpoch->load(std::memory_order_acquire) != c.runEpoch;
+    }
 
     // Lifted code computes values natively but keeps time on the interpreter's
     // scheduler, so stalls, flag/clip/Q visibility, the branch VI delay and
@@ -254,7 +261,7 @@ namespace vl
             uint64_t ready = readyCycle(v, t);
             if (ready > v.m_cycle)
             {
-                if (resetRequested())
+                if (resetRequested(c))
                     throw ResetCanceled{};
                 advance(v, ready);
                 // Register ready times and the FDIV/EFU completion cycles do not
@@ -331,7 +338,7 @@ namespace vl
         }
         static void xgkick(Run &c, uint32_t qwordAddress)
         {
-            if (resetRequested())
+            if (resetRequested(c))
                 throw ResetCanceled{};
             vu(c).startXgkick(qwordAddress);
         }
@@ -371,7 +378,7 @@ namespace vl
         {
             VU1Interpreter &v = vu(c);
             v.m_cycle = cyc;
-            if (resetRequested())
+            if (resetRequested(c))
                 throw ResetCanceled{};
             advance(v, target);
             cyc = v.m_cycle;
@@ -410,21 +417,38 @@ namespace vl
             }
         }
 
+        [[gnu::noinline]] static void advanceFrom(VU1Interpreter &v, uint64_t from, uint64_t target)
+        {
+            v.m_cycle = from;
+            advance(v, target);
+        }
+
         // Static-timing regions issue their pairs at constant cycle offsets
         // and skip the per-pair tick. Before anything that can observe the
         // interpreter's pipelines (flag/Q reads and pushes, stores read by
         // PATH1) and at the region's end, this applies the cycle boundaries
         // (synced, target] exactly as the skipped ticks and stalls would have:
         // due commits, then one cycle of PATH1 each.
-        static void catchUp(Run &c, uint64_t &synced, uint64_t target)
+        [[gnu::always_inline]] static void catchUp(Run &c, uint64_t &synced, uint64_t target)
         {
             VU1Interpreter &v = vu(c);
             if (target > synced && (v.m_xgkick.active || target >= v.m_nextCommitCycle))
-            {
-                v.m_cycle = synced;
-                advance(v, target);
-            }
+                advanceFrom(v, synced, target);
             synced = target;
+        }
+
+        // Nothing is waiting in the interpreter's flag, Q, P and store pipelines, and no PATH1 transfer runs.
+        static bool idlePipelines(Run &c)
+        {
+            const VU1Interpreter &v = vu(c);
+            return v.m_nextCommitCycle == std::numeric_limits<uint64_t>::max() && !v.m_xgkick.active;
+        }
+
+        // The clip history with no CLIP result pending.
+        static void setClip(Run &c, uint32_t clip)
+        {
+            c.st.clip = clip;
+            vu(c).m_workingClip = clip;
         }
 
         // A quiet region may start: no queued MAC/status/sticky flag result or
@@ -520,7 +544,7 @@ namespace vl
             return q.local && q.tail - q.head + window <= FlagQueue::kSize;
         }
 
-        static void flagsSync(Run &c, FlagQueue &q, uint64_t cyc)
+        [[gnu::always_inline]] static void flagsSync(Run &c, FlagQueue &q, uint64_t cyc)
         {
             while (q.head != q.tail)
             {
@@ -551,19 +575,19 @@ namespace vl
             q.local = false;
         }
 
-        static void flagsPush(Run &c, FlagQueue &q, uint64_t cyc, uint32_t mac, uint32_t status, uint32_t extraSticky)
+        [[gnu::noinline]] static void flagsPushFull(Run &c, FlagQueue &q, uint64_t cyc, uint32_t mac, uint32_t status, uint32_t extraSticky)
         {
             if (q.local)
-            {
+                flagsLeave(c, q, cyc);
+            fmacFlagsAt(c, cyc, mac, status, extraSticky);
+        }
+
+        [[gnu::always_inline]] static void flagsPush(Run &c, FlagQueue &q, uint64_t cyc, uint32_t mac, uint32_t status, uint32_t extraSticky)
+        {
+            if (q.local) [[likely]]
                 flagsSync(c, q, cyc);
-                if (q.tail - q.head >= FlagQueue::kSize)
-                    flagsLeave(c, q, cyc);
-            }
-            if (!q.local)
-            {
-                fmacFlagsAt(c, cyc, mac, status, extraSticky);
-                return;
-            }
+            if (!q.local || q.tail - q.head >= FlagQueue::kSize) [[unlikely]]
+                return flagsPushFull(c, q, cyc, mac, status, extraSticky);
             const uint32_t i = q.tail++ % FlagQueue::kSize;
             q.ready[i] = cyc + VU1Interpreter::kFmacLatency;
             q.mac[i] = mac;
@@ -573,7 +597,7 @@ namespace vl
 
         static void xgkickAt(Run &c, uint64_t cyc, uint32_t qwordAddress)
         {
-            if (resetRequested())
+            if (resetRequested(c))
                 throw ResetCanceled{};
             vu(c).m_cycle = cyc;
             vu(c).startXgkick(qwordAddress);
@@ -627,7 +651,12 @@ namespace vl
     // A hard VU reset cancels execution at a lifted instruction boundary.
     // DMA pause alone never cancels a program that VIF already accepted.
     bool resetRequested() noexcept;
-    void checkReset(Run &c);
+    [[noreturn]] void throwReset();
+    [[gnu::always_inline]] inline void checkReset(Run &c)
+    {
+        if (resetRequested(c)) [[unlikely]]
+            throwReset();
+    }
 
     // PATH1 ------------------------------------------------------------------
     void kickCatchUpSlow(Run &c, uint64_t cycle);

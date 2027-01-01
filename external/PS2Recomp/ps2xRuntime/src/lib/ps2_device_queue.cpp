@@ -337,10 +337,62 @@ namespace ps2x::device
                 case DrainReason::Vif1Fifo:
                 case DrainReason::Dmac1Reg:
                 case DrainReason::DStat:
+                case DrainReason::GifReg:       // EE side latches, the GS worker does not touch them
+                case DrainReason::GsDisplayEnv: // applyGsDispEnv waits for the GS itself when it changes a register
                     return false;
                 default:
                     return true;
                 }
+            }
+
+            // The render sync waits for the VIF1/VU1 work, as on the console. It does not wait for the GS worker to
+            // finish drawing the picture: its packets are copies, everything later goes behind them in the same queue
+            // (the next picture, the copy to the display buffer, the field's scanout), and what looks at GS memory
+            // waits by itself. The game would stand still for the last third of every heavy picture otherwise.
+            // The GS worker may be one picture behind, never more: the first render sync of a picture leaves a mark in
+            // its queue and waits for the mark of the picture before.
+            struct GsMarks
+            {
+                std::mutex mutex;
+                std::condition_variable cv;
+                uint64_t reached = 0u;
+            };
+            struct GsMark // reached when its call has run, and also when the arbiter is reset and drops the call
+            {
+                GsMark(std::shared_ptr<GsMarks> m, uint64_t n) : marks(std::move(m)), number(n) {}
+                GsMark(const GsMark &) = delete;
+                GsMark &operator=(const GsMark &) = delete;
+                ~GsMark()
+                {
+                    {
+                        std::lock_guard<std::mutex> lock(marks->mutex);
+                        marks->reached = std::max(marks->reached, number);
+                    }
+                    marks->cv.notify_all();
+                }
+                std::shared_ptr<GsMarks> marks;
+                uint64_t number;
+            };
+            std::shared_ptr<GsMarks> gsMarks = std::make_shared<GsMarks>();
+            uint64_t lastGsMark = 0u;
+
+            // PS2X_GS_LAG=0: the render sync waits until the GS worker has nothing left to do.
+            static bool gsMayLag()
+            {
+                static const bool allowed = [] { const char *v = std::getenv("PS2X_GS_LAG"); return !(v && v[0] == '0'); }();
+                return allowed;
+            }
+
+            // EE owner, device worker idle (so this thread is the only one that uses the arbiter now).
+            void waitGsPreviousPicture()
+            {
+                if (!mem.m_gifArbiter)
+                    return;
+                {
+                    std::unique_lock<std::mutex> lock(gsMarks->mutex);
+                    gsMarks->cv.wait(lock, [&] { return gsMarks->reached >= lastGsMark; });
+                }
+                mem.m_gifArbiter->submitCall([mark = std::make_shared<GsMark>(gsMarks, ++lastGsMark)] {});
             }
 
             void waitGs(DrainReason reason)
@@ -362,6 +414,7 @@ namespace ps2x::device
                 // device work was submitted since the previous one, whether or not that work is still pending: the
                 // dispatcher may already have applied what the worker finished. A sync with nothing new drew nothing.
                 const bool renderSync = reason == DrainReason::Explicit && target > lastExplicitTarget;
+                bool newPicture = false;
                 if (reason == DrainReason::Explicit)
                     lastExplicitTarget = std::max(lastExplicitTarget, target);
                 bool blocked = false;
@@ -397,13 +450,17 @@ namespace ps2x::device
                     const uint64_t field = mem.gs().vsyncTick.load(std::memory_order_relaxed);
                     if (g_lastFrameField.exchange(field, std::memory_order_relaxed) != field)
                     {
+                        newPicture = true;
                         g_gameFrames.fetch_add(1u, std::memory_order_relaxed);
                         ps2prof::record(ps2prof::Event::GameFrame, field); // DW5XL-DEBUG issue 025
                     }
                     if (cfg.trace)
                         traceDrain(reason, blocked, waitNs, pendingBefore);
                 }
-                waitGs(reason);
+                if (reason != DrainReason::Explicit || !gsMayLag())
+                    waitGs(reason);
+                else if (newPicture)
+                    waitGsPreviousPicture();
                 if (cfg.trace)
                     maybeReportTrace();
                 rethrowPending();
@@ -624,6 +681,8 @@ namespace ps2x::device
                 case Command::Kind::GsRegWrites:
                     if (cfg.gsWriteRegister)
                     {
+                        if (mem.m_gifArbiter)
+                            mem.m_gifArbiter->waitIdle(); // written here, not through the GS worker's queue
                         for (const auto &write : command.gsRegs)
                             cfg.gsWriteRegister(write.first, write.second);
                     }
@@ -1171,6 +1230,15 @@ namespace ps2x::device
     {
         return t_workerCommand && t_workerCommand->device &&
             t_workerCommand->vuEpoch != t_workerCommand->device->vuEpoch.load(std::memory_order_acquire);
+    }
+
+    // For inline cancel checks in lifted VU1 code: the counter workerShouldCancelVu1 compares, or nullptr off the worker.
+    const std::atomic<uint64_t> *workerVu1ResetEpoch(uint64_t &accepted) noexcept
+    {
+        if (!t_workerCommand || !t_workerCommand->device)
+            return nullptr;
+        accepted = t_workerCommand->vuEpoch;
+        return &t_workerCommand->device->vuEpoch;
     }
 
     bool pauseDmaChannel(PS2Memory &mem, uint32_t channelBase, uint32_t &oldChcr)
