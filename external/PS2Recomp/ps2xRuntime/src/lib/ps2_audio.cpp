@@ -173,6 +173,10 @@ struct PS2AudioBackend::Impl
     uint64_t sourceCaptureBytes = 0;
     bool trace = false;
     std::chrono::steady_clock::time_point lastTrace{};
+    // Another attempt at a device that could not be opened (retryAudioDevice). UI thread only.
+    bool deviceMissing = false;
+    unsigned deviceAttempts = 1;
+    std::chrono::steady_clock::time_point nextDeviceAttempt{};
 };
 
 PS2AudioBackend::PS2AudioBackend() : m_impl(std::make_unique<Impl>())
@@ -194,7 +198,15 @@ bool PS2AudioBackend::startPcmStream()
     return false;
 #else
     if (m_impl->running.load(std::memory_order_acquire)) return true;
-    if (!m_audioReady.load(std::memory_order_acquire) || !IsAudioDeviceReady()) return false;
+    if (!m_audioReady.load(std::memory_order_acquire) || !IsAudioDeviceReady())
+    {
+        // The sound service of the computer may still be starting: the game can be the first program that uses it
+        // after the computer was turned on. One failed attempt must not mean silence for the whole session.
+        m_impl->deviceMissing = true;
+        m_impl->nextDeviceAttempt = std::chrono::steady_clock::now() + std::chrono::milliseconds(250);
+        std::fprintf(stderr, "[audio] no sound device yet, trying again\n");
+        return false;
+    }
     PS2AudioBackend *expected = nullptr;
     if (!g_pcmBackend.compare_exchange_strong(expected, this, std::memory_order_acq_rel)) return false;
     auto &state = *m_impl;
@@ -341,6 +353,32 @@ void PS2AudioBackend::updatePcmStream()
 {
     auto &state = *m_impl;
 #if !defined(PLATFORM_VITA)
+    if (const auto before = std::chrono::steady_clock::now(); state.deviceMissing && before >= state.nextDeviceAttempt)
+    {
+        InitAudioDevice();
+        const auto after = std::chrono::steady_clock::now();
+        ++state.deviceAttempts;
+        if (IsAudioDeviceReady())
+        {
+            state.deviceMissing = false;
+            if (const char *mute = std::getenv("PS2X_MUTE"); mute && *mute == '1')
+                SetMasterVolume(0.0f);
+            setAudioReady(true);
+            const bool started = startPcmStream();
+            std::fprintf(stderr, "[audio] sound device opened at attempt %u (%.1f ms)%s\n", state.deviceAttempts,
+                         std::chrono::duration<double, std::milli>(after - before).count(),
+                         started ? "" : ", but not the stream");
+        }
+        else
+        {
+            // Soon at first, rarely on a computer without any sound device.
+            const unsigned wait = std::min(250u << std::min(state.deviceAttempts - 1u, 6u), 10000u);
+            state.nextDeviceAttempt = after + std::chrono::milliseconds(wait);
+            if (state.deviceAttempts <= 8u)
+                std::fprintf(stderr, "[audio] still no sound device (attempt %u took %.1f ms)\n", state.deviceAttempts,
+                             std::chrono::duration<double, std::milli>(after - before).count());
+        }
+    }
     if (state.running.load(std::memory_order_acquire) && !state.playbackStarted &&
         state.playback.queuedFrames() >= 4800u && IsAudioDeviceReady())
     {
@@ -394,6 +432,7 @@ void PS2AudioBackend::updatePcmStream()
 void PS2AudioBackend::stopPcmStream()
 {
     auto &state = *m_impl;
+    state.deviceMissing = false;
     state.running.store(false, std::memory_order_release);
 #if !defined(PLATFORM_VITA)
     if (state.pcmStream.buffer && IsAudioDeviceReady())
